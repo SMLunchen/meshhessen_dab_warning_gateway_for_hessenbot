@@ -10,10 +10,11 @@ Stand 22.12.2026, Version 0.1.0. Diese Liste gehört zu den Lieferobjekten des A
    realen Signalisierung. Offen bleiben D13 und D17 vollständig, D05, D11, D12, D14 in ihrem
    Hardware-Anteil ([abnahme.md](abnahme.md)) und die Phase-0-Nachweise zu Text und
    Journaline ([phase0-machbarkeit.md](phase0-machbarkeit.md), Abschnitt 5).
-2. **Textweg für ASA DE: bisher kein Text beobachtet.** Die wiederkehrende Aussendung trägt
-   kein DLS-Label, nur eine Ansage im Audio; das Gateway meldet sie korrekt als „kein Text“.
-   Ob eine echte Warnung Text über DLS oder Journaline mitbringt, ist weiter offen
-   (Journaline ist über das unveränderte welle-cli nicht zugänglich). Solange das fehlt, ist
+2. **Textweg für ASA DE: bisher kein Text beobachtet.** Der Dienst hat nur eine
+   Audio-Komponente; der Funktionstest trägt kein DLS-Label, nur eine Ansage, und das Gateway
+   meldet ihn korrekt als „kein Text“. Ob eine echte Warnung Text über DLS mitbringt oder
+   ebenfalls nur gesprochen wird, ist weiter offen (Journaline gibt es im Ensemble nur beim
+   Dienst `D210`, nicht bei ASA DE). Solange das fehlt, ist
    die vollautomatische Textweiterleitung nicht abnahmefähig – der Auftrag nennt das
    ausdrücklich einen dokumentierten Blocker. Eine reine Audio-Warnung ließe sich nur über
    Transkription erschließen (nicht umgesetzt, Punkt 10).
@@ -35,13 +36,20 @@ Stand 22.12.2026, Version 0.1.0. Diese Liste gehört zu den Lieferobjekten des A
 Beobachtet über die Oberfläche des Geräts, 17:15 bis 20:35 UTC:
 
 - Ensemble „DR Deutschland“ (EId `10BC`, ECC `E0`), SNR 15 bis 20 dB, Heartbeat durchgehend.
-- Dienst „ASA DE“ (SId `10C4`, Sub-Channel 1) sendet etwa alle fünf Minuten eine rund
-  30 Sekunden lange Alarmmeldung: Pre-trigger (4 s vorher), Trigger, Sustain, End.
-  `stage_raw = 0` (Level 1 Start), `incident_id = 15`, vier Location Codes am Eiffelturm in
-  Paris, kein DLS-Text, Audio wird aufgezeichnet. 33 Instanzen in rund drei Stunden, alle
-  sauber als eine Instanz mit zwei Ereignissen erfasst.
-- Formal ist das eine echte Meldung (nicht Stage 7). Das Gateway stuft sie als „außerhalb“
-  ein und übergibt sie; verwerfen muss sie der Bot anhand des Gebiets.
+- Dienst „ASA DE“ (SId `10C4`, Sub-Channel 1, nur Audio, kein DLS, kein Journaline) sendet
+  alle fünf Minuten einen rund 30 Sekunden langen Alarm: Pre-trigger (4 s vorher), Trigger,
+  Sustain, End. `stage_raw = 0` (Level 1 Start), `incident_id = 15`, vier Zellen am
+  Eiffelturm in Paris, kein Text, Ansage auf Deutsch, die ASA vorstellt.
+- **Das ist der bundesweite ASA-Funktionstest** von Digitalradio Deutschland: Testalarme alle
+  fünf Minuten für 30 Sekunden auf „DR Deutschland (5C)“, zum Ausprobieren mit dem
+  Test-Standortcode `1253-3513-3668`
+  ([Anleitung](https://www.dabplus.de/wp-content/uploads/sites/5/2026/02/ASA-Handout-Anleitung-zum-Funktionstest.pdf), [WorldDAB](https://www.worlddab.org/newsroom/17113/safety-alerts-via-dab+-radio:-automatic-safety-alert-asa-function-test-available-nationwide)).
+  Der veröffentlichte Code ergibt mit unserer Umrechnung genau `Z1:894095`, eine der vier
+  empfangenen Zellen – eine unabhängige Bestätigung für Anhang A und F.
+- Formal ist das eine echte Meldung (nicht Stage 7). Das Gateway kennzeichnet sie als
+  Funktionstest (`asa.function_test_codes`), übergibt sie aber unverändert; verwerfen muss
+  sie der Bot anhand des Gebiets. In der Warnliste sind sie standardmäßig ausgeblendet, von
+  ihren Aufzeichnungen bleiben die letzten drei, die Instanzen selbst sieben Tage.
 
 Dabei gefundene und behobene Fehler:
 

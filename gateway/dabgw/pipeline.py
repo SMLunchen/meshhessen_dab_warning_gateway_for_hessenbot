@@ -31,7 +31,7 @@ from .db import Database
 from .envelope import SourceContext
 from .ews_tracker import EwsTracker
 from .fic.fib import FicDecoder
-from .lifecycle import AlertLifecycle, AlertState, ReceiverContext
+from .lifecycle import FLAG_FUNCTION_TEST, AlertLifecycle, AlertState, ReceiverContext
 from .relevance import Region
 from .util import BAND_III_HZ, hex_id, rfc3339, rfc3339_ms
 
@@ -142,6 +142,13 @@ class Pipeline:
             )
             self.lifecycle.on_open.append(lambda s: self.fic_recorder.start(s.alert_id))
             self.lifecycle.on_end.append(lambda s: self.fic_recorder.stop(s.alert_id))
+            self.lifecycle.on_end.append(self._thin_out_function_test_recordings)
+        try:
+            marked = store.backfill_function_test(db, list(asa.get("function_test_codes") or []))
+            if marked:
+                log.info("marked %d stored warning instance(s) as ASA function test", marked)
+        except Exception as exc:  # a reading aid; never a reason not to start
+            log.warning("could not mark stored function test instances: %s", exc)
 
         # reception bookkeeping
         self.last_fib_mono: float | None = None
@@ -232,6 +239,23 @@ class Pipeline:
             self._failed_acc += total - self._crc_counter
             self.total_failed += total - self._crc_counter
         self._crc_counter = total
+
+    def _thin_out_function_test_recordings(self, state: AlertState) -> None:
+        """The function test repeats every five minutes. Its recordings would fill the quota
+        within two days and push out the recordings of real warnings, so only the latest
+        few are kept. The instances and their raw FIGs stay."""
+        if FLAG_FUNCTION_TEST not in state.flags or self.artifacts is None:
+            return
+        keep = max(1, int(self.settings.get("recording.function_test_keep")))
+        try:
+            older = [r["alert_id"] for r in self.db.query(
+                "SELECT alert_id FROM alert_instances WHERE flags LIKE ? ORDER BY first_seen_at DESC LIMIT -1 OFFSET ?",
+                (store.FUNCTION_TEST_LIKE, keep),
+            )]  # fmt: skip
+            if older:
+                self.artifacts.delete_for_alerts(older, "function_test_superseded")
+        except Exception as exc:  # housekeeping must never disturb the alert handling
+            log.warning("could not thin out function test recordings: %s", exc)
 
     def feed_backend(self, status: dict[str, Any] | None, error: str | None = None) -> None:
         """Backend status sample: snr_db, frequency_offset_hz, gain_db, synced, signal_dbfs.

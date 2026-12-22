@@ -37,6 +37,10 @@ text_sources = ["dls", "journaline"]
 journaline_temporal_association = "unknown"   # set "complete" only after live verification
 content_hint_policy = "conflict_unknown"      # conflict_unknown | classify | annotate_only
 ews_absent_s = 10.0
+# Test location of the nationwide ASA function test on 5C (entry code 1253-3513-3668,
+# Eiffel Tower): a test alert every five minutes. Alerts for exactly that spot are marked
+# as function test in the interface and in evidence.notes. [] switches the marking off.
+function_test_codes = ["Z1:894095"]
 
 [bot]
 enabled = true                    # [UI]
@@ -78,9 +82,11 @@ audio_pre_s = 10.0
 audio_post_s = 5.0
 audio_max_s = 900.0
 artifact_quota_mb = 512           # [UI] ring: oldest recordings go first
+function_test_keep = 3            # recordings of the function test: only the latest ones stay
 
 [retention]
 alerts_days = 365                 # [UI]
+function_test_days = 7            # [UI] instances of the function test, delivered or not
 decoder_events_days = 90          # [UI]
 rf_detail_days = 7                # [UI]
 rf_rollup_days = 90               # [UI]

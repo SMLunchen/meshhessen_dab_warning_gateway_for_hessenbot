@@ -125,6 +125,7 @@ stützen sich auf die strukturierten Felder.
 | `dls_baseline_unknown`, `dls_baseline_uncertain` | Das Label vor dem Alarm war nicht bzw. nicht sicher bekannt; Vollständigkeit deshalb `unknown` |
 | `journaline_association`, `journaline_baseline_unknown` | Journaline-Text ist nur zeitlich zugeordnet |
 | `additional_text_source_archived` | eine weitere Textquelle liegt lokal vor, wurde aber nicht als Originaltext gewählt |
+| `asa_function_test` | Die Meldung adressiert ausschließlich den veröffentlichten Test-Standort des bundesweiten ASA-Funktionstests (`1253-3513-3668` = `Z1:894095`, Paris). Signalisierte Werte wie `test_status` bleiben unverändert |
 | `reception_omitted` | Der Block `reception` fehlt (`null`), weil ein Messwert des Decoders außerhalb des Vertragsbereichs lag; die Warnung selbst ist vollständig |
 | `geometry_omitted`, `area_geometry_unavailable` | Geometrie fehlt (Größenlimit bzw. nicht berechenbar); die Location Codes sind vollständig |
 

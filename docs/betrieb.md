@@ -177,6 +177,16 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
   Adresse zeigt die Karte die mitgelieferten Umrisse mit Ortsnamen. Verlangt der
   Kachel-Server einen Zugangs-Token, `TILE_TOKEN` in `.env` setzen; er wird als Kopfzeile
   `X-MH-Client` mitgeschickt.
+- **ASA-Funktionstest:** Auf 5C läuft ein bundesweiter Funktionstest: alle fünf Minuten ein
+  Testalarm von 30 Sekunden für den Test-Standort `1253-3513-3668` (Eiffelturm, Paris). Das
+  Gateway empfängt ihn wie jede Meldung, kennzeichnet ihn als Funktionstest und übergibt ihn
+  an den Bot. Damit er nicht stört: In der Warnliste ist er ausgeblendet (Häkchen
+  „ASA-Funktionstest einblenden“), von seinen Aufzeichnungen bleiben nur die letzten drei
+  (`recording.function_test_keep`), und seine Einträge werden nach sieben Tagen gelöscht,
+  auch wenn sie nie zugestellt wurden (`retention.function_test_days`). Die Kachel
+  „ASA-Funktionstest“ in der Übersicht ist ein bequemes Lebenszeichen: Liegt der letzte
+  Testalarm deutlich länger als fünf Minuten zurück, stimmt etwas am Empfang nicht. Wer die
+  Kennzeichnung nicht will: `asa.function_test_codes = []`.
 - **Abgelehnte Ereignisse:** Was der Bot endgültig ablehnt oder was lokal ungültig ist,
   bleibt unter „Übergabe“ stehen und löst einen Hinweis in der Übersicht aus. Nach der
   Klärung dort „ablegen“ (einzeln oder alle): Die Einträge bleiben gespeichert, werden aber

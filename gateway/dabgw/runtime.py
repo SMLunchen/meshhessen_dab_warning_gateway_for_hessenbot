@@ -22,7 +22,7 @@ import logging
 import shutil
 import ssl
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -451,6 +451,8 @@ class Runtime:
                 )
             ],
             "alarms": self.alarms(),
+            "function_test": store.function_test_summary(
+                self.db, rfc3339_ms(datetime.now(timezone.utc) - timedelta(hours=24))),
             "testbench": self.testbench.status(),
         }
 

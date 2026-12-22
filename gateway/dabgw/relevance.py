@@ -93,6 +93,35 @@ def _rect_intersects_ring(w: float, s: float, e: float, n: float, ring: Ring) ->
     return False
 
 
+FUNCTION_TEST_NOTE = "asa_function_test"
+
+
+def is_function_test_area(codes: tuple[str, ...] | list[str], test_codes: list[str] | tuple[str, ...]) -> bool:
+    """True when an alert addresses nothing but a known test location.
+
+    Every signalled code has to lie in the same parent cell as the test location
+    (one digit coarser: a few kilometres around it). An alert for a wider area
+    that merely contains the test location is not a function test.
+    """
+    if not codes or not test_codes:
+        return False
+    for test_code in test_codes:
+        try:
+            test_zone, test_digits = parse_code(test_code)
+        except LocationCodeError:
+            continue
+        if len(test_digits) < 4:
+            continue  # too coarse to be a test spot
+        parent = test_digits[:-1]
+        try:
+            parsed = [parse_code(code) for code in codes]
+        except LocationCodeError:
+            continue
+        if all(zone == test_zone and digits.startswith(parent) and len(digits) >= len(test_digits) for zone, digits in parsed):
+            return True
+    return False
+
+
 class Region:
     def __init__(self, geojson: dict | None = None, name: str = "Hessen") -> None:
         self.geojson = geojson or DEFAULT_REGION

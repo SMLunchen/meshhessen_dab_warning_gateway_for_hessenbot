@@ -143,6 +143,44 @@ def audit(conn: sqlite3.Connection, at: str, actor: str, role: str, action: str,
 # --------------------------------------------------------------------------- outbox reads
 
 
+FUNCTION_TEST_LIKE = '%"function_test"%'  # how the flag looks inside the stored JSON list
+
+
+def backfill_function_test(db: Database, test_codes: list[str]) -> int:
+    """Mark instances stored before the function test was known. Returns rows changed.
+
+    The flag is a derived reading aid on the instance; revisions and events are untouched.
+    """
+    from .relevance import is_function_test_area  # local: keeps the storage layer free of cycles
+
+    if not test_codes:
+        return 0
+    changed = []
+    for row in db.query(
+        "SELECT alert_id, flags, runtime FROM alert_instances WHERE scope = 'te' AND flags NOT LIKE ?",
+        (FUNCTION_TEST_LIKE,),
+    ):
+        runtime = loads(row["runtime"], {})
+        if runtime.get("area_scope") == "coded" and runtime.get("area_complete") \
+                and is_function_test_area(runtime.get("codes") or [], test_codes):
+            flags = sorted({*loads(row["flags"], []), "function_test"})
+            changed.append((dumps(flags), row["alert_id"]))
+    if changed:
+        with db.write() as conn:
+            conn.executemany("UPDATE alert_instances SET flags = ? WHERE alert_id = ?", changed)
+    return len(changed)
+
+
+def function_test_summary(db: Database, since_iso: str) -> dict:
+    row = db.query_one(
+        "SELECT MAX(first_seen_at) AS last_at, COUNT(*) AS total,"
+        " SUM(CASE WHEN first_seen_at >= ? THEN 1 ELSE 0 END) AS recent"
+        " FROM alert_instances WHERE flags LIKE ?",
+        (since_iso, FUNCTION_TEST_LIKE),
+    )
+    return {"last_at": row["last_at"], "total": int(row["total"] or 0), "last_24h": int(row["recent"] or 0)}
+
+
 def outbox_counts(db: Database) -> dict[str, int]:
     counts = {OUTBOX_PENDING: 0, OUTBOX_DELIVERED: 0, OUTBOX_DEAD: 0, OUTBOX_CONFLICT: 0, OUTBOX_SET_ASIDE: 0}
     for row in db.query("SELECT state, COUNT(*) AS n FROM outbox GROUP BY state"):

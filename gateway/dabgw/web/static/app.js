@@ -173,6 +173,8 @@ const TEST_LABEL = { test: "Test", actual: "Live-Signalisierung", unknown: "unbe
 const PHASE_LABEL = { pre_trigger: "Pre-trigger", trigger: "Trigger", sustain: "Sustain", end: "End", unknown: "unbekannt" };
 const CONTENT_LABEL = { absent: "kein Text", partial: "Text unvollständig", complete: "Text vollständig", unknown: "Text, Vollständigkeit unbekannt" };
 const RELEVANCE_LABEL = { intersects: "berührt Region", outside: "außerhalb", ensemble: "gesamtes Ensemble", unknown: "unbekannt" };
+const FLAG_LABEL = { function_test: "ASA-Funktionstest", end_not_observed: "Ende nicht beobachtet", association_uncertain: "Zuordnung unsicher" };
+const FUNCTION_TEST_TEXT = "Bundesweiter ASA-Funktionstest auf „DR Deutschland“ (5C): alle fünf Minuten ein Testalarm von 30 Sekunden für den veröffentlichten Test-Standort 1253-3513-3668 (Eiffelturm, Paris), nur mit Ansage. Keine Warnung für ein Gebiet in Deutschland.";
 const AREA_STATUS_LABEL = { known: "vollständig empfangen", partial: "unvollständig empfangen", unknown: "nicht empfangen" };
 const STATE_LABEL = { active: "aktiv", pre_trigger: "Pre-trigger", ended: "Aussendung beendet", lapsed: "Ende nicht beobachtet", discarded: "verworfen" };
 const STAGES = ["Level 1 Start", "Level 1 Update", "Level 1 Repeat", "Level 1 Critical", "Level 2 Start", "Level 2 Update", "Level 2 Repeat", "Test"];
@@ -242,6 +244,8 @@ async function pageDashboard(view) {
       tile("ASA / EWS", asaMap[r.asa_state], r.last_heartbeat_at ? `Heartbeat ${ageText(r.last_heartbeat_at)}` : r.last_asa_signal_at ? `FIG 0/15 ${ageText(r.last_asa_signal_at)}` : "noch kein FIG 0/15 beobachtet", true),
       tile("Letzter Alarm", r.last_alert_event_at ? fmtTime(r.last_alert_event_at) : "keiner seit Start", r.open_alerts.length ? `${r.open_alerts.length} offene Warninstanz(en)` : "", true),
       tile("Letzter Warntext", r.last_text_at ? fmtTime(r.last_text_at) : "keiner seit Start", "", true),
+      tile("ASA-Funktionstest", s.function_test && s.function_test.last_at ? `zuletzt ${ageText(s.function_test.last_at)}` : "noch nicht gesehen",
+        s.function_test && s.function_test.last_at ? `${s.function_test.last_24h} in 24 h · Testalarm alle 5 min, kein echter Alarm` : "bundesweiter Testalarm alle 5 min auf 5C", true),
       tile("Hessenbot-API", botTile, b.problem && b.enabled ? b.problem : o.detail || [
         { tls: "TLS", http_loopback: "HTTP, gleiches Gerät (Loopback)", http_local_host: "HTTP, gleiches Gerät", http_allowed: "HTTP unverschlüsselt (ausdrücklich erlaubt)" }[b.connection],
         o.last_success_at ? `letzte Übergabe ${ageText(o.last_success_at)}` : "",
@@ -419,7 +423,7 @@ function alertBadges(a) {
   const out = [];
   out.push(h("span", { class: "badge" + (a.test_status !== "actual" ? " test" : " strong"), text: TEST_LABEL[a.test_status] || a.test_status }));
   if (a.mode && a.mode !== "live") out.push(h("span", { class: "badge test", text: a.mode }));
-  for (const flag of a.flags || []) out.push(h("span", { class: "badge", text: flag.replace(/_/g, " ") }));
+  for (const flag of a.flags || []) out.push(h("span", { class: "badge" + (flag === "function_test" ? " test" : ""), text: FLAG_LABEL[flag] || flag.replace(/_/g, " ") }));
   return h("span", { class: "row" }, out);
 }
 
@@ -431,6 +435,7 @@ async function pageAlerts(view) {
     content: h("select", {}, h("option", { value: "", text: "alle" }), Object.keys(CONTENT_LABEL).map((k) => h("option", { value: k, text: CONTENT_LABEL[k] }))),
     relevance: h("select", {}, h("option", { value: "", text: "alle" }), Object.keys(RELEVANCE_LABEL).map((k) => h("option", { value: k, text: RELEVANCE_LABEL[k] }))),
     since: h("input", { type: "date" }), until: h("input", { type: "date" }),
+    tests: h("input", { type: "checkbox", id: "show-function-tests", onchange: () => load() }),
   };
   const result = h("div");
   const label = (text, control) => h("label", {}, text, control);
@@ -438,18 +443,25 @@ async function pageAlerts(view) {
     h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); load(); } },
       label("Suche", f.q), label("Phase", f.phase), label("Test / Live", f.test), label("Inhalt", f.content),
       label("Gebiet", f.relevance), label("von", f.since), label("bis", f.until),
-      h("button", { type: "submit", class: "primary", text: "Filtern" })), result);
+      h("button", { type: "submit", class: "primary", text: "Filtern" }),
+      h("label", { class: "check", title: FUNCTION_TEST_TEXT }, f.tests, "ASA-Funktionstest einblenden")), result);
 
   async function load() {
     const params = new URLSearchParams({ ns: state.ns });
     for (const key of ["q", "phase", "test", "content", "relevance"]) if (f[key].value) params.set(key, f[key].value);
     if (f.since.value) params.set("since", f.since.value);
     if (f.until.value) params.set("until", f.until.value + "T23:59:59Z");
+    params.set("function_test", f.tests.checked ? "all" : "hide");
     result.classList.add("held");
     try {
       const data = await api(`/api/ui/alerts?${params}`);
       result.classList.remove("held");
-      setChildren(result, h("p", { class: "muted", text: `${data.total} Warninstanz(en)` }), table([
+      setChildren(result,
+        h("p", { class: "muted" }, `${data.total} Warninstanz(en)`,
+          data.function_tests_hidden ? ` · ${data.function_tests_hidden} ${data.function_tests_hidden === 1 ? "Meldung" : "Meldungen"} des ASA-Funktionstests ausgeblendet ` : "",
+          data.function_tests_hidden ? h("button", { type: "button", class: "link", text: "einblenden", onclick: () => { f.tests.checked = true; load(); } }) : null),
+        data.function_tests_hidden && !data.total ? h("p", { class: "note", text: FUNCTION_TEST_TEXT }) : null,
+        table([
         { title: "Zeit", render: (a) => fmtTime(a.first_seen_at) },
         { title: "Quelle", render: (a) => (a.scope === "oe" ? `anderes Ensemble ${a.other_ensemble_id}` : `${a.service_label || "Dienst unbekannt"} · SubCh ${a.subchannel_id ?? "?"}`) },
         { title: "Phase", render: (a) => `${PHASE_LABEL[a.phase] || a.phase} · ${STATE_LABEL[a.state] || a.state}` },
@@ -503,6 +515,7 @@ async function pageAlert(view, alertId) {
   if (i.state === "ended" || i.phase === "end") {
     add(view, h("p", { class: "note warn", text: "Die Aussendung dieser Alarmmeldung ist beendet. Das ist keine amtliche Entwarnung." }));
   }
+  if ((i.flags || []).includes("function_test")) add(view, h("p", { class: "note", text: FUNCTION_TEST_TEXT }));
   if (i.scope === "oe") {
     add(view, h("p", { class: "note", text: "Verweis auf einen Alarm in einem anderen Ensemble. Der zugehörige Warntext wurde nicht empfangen; das Ende ist hier nicht beobachtbar." }));
   }
@@ -816,7 +829,7 @@ const SETTING_LABELS = {
   "aux.mode": "AUX-Modus", "aux.url": "AUX-URL", "aux.timeout_s": "AUX-Timeout s", "aux.max_utf8_bytes": "Bytebudget gesamt (160-200)",
   "aux.reserved_utf8_bytes": "davon Reserve für den Bot", "recording.audio_enabled": "Audio zu Alarmen aufzeichnen",
   "recording.fic_enabled": "FIC-Mitschnitt zu Alarmen", "recording.artifact_quota_mb": "Kontingent Aufzeichnungen MB",
-  "retention.alerts_days": "Warnungen aufbewahren (Tage)", "retention.decoder_events_days": "Decoder-Ereignisse (Tage)",
+  "retention.alerts_days": "Warnungen aufbewahren (Tage)", "retention.function_test_days": "ASA-Funktionstest aufbewahren (Tage)", "retention.decoder_events_days": "Decoder-Ereignisse (Tage)",
   "retention.rf_detail_days": "RF-Detailwerte (Tage)", "retention.rf_rollup_days": "RF-Minutenwerte (Tage)",
   "retention.delivery_log_days": "Zustellprotokoll (Tage)", "retention.min_free_mb": "Mindestens frei MB", "ui.timezone": "Zeitzone der Anzeige",
   "ui.map_tile_url": "Kartenkacheln hell (…/{z}/{x}/{y}.png, leer = nur Umrisse)", "ui.map_tile_url_dark": "Kartenkacheln dunkel (leer = wie hell)",

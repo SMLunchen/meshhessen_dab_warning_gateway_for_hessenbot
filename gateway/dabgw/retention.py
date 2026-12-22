@@ -91,6 +91,18 @@ class Retention:
                 (cutoff,),
             )
         ]
+        # The ASA function test is no warning: its instances go after a few days, delivered or
+        # not. Otherwise a gateway without a bot would queue some 580 test events per day.
+        function_tests = [
+            r["alert_id"]
+            for r in self.db.query(
+                "SELECT alert_id FROM alert_instances WHERE flags LIKE ? AND last_seen_at < ?"
+                " AND state NOT IN ('active', 'pre_trigger')",
+                (store.FUNCTION_TEST_LIKE, before(cfg["function_test_days"])),
+            )
+        ]
+        result["function_tests_removed"] = len(set(function_tests) - set(old))
+        old = list(dict.fromkeys([*old, *function_tests]))
         for alert_id in old:
             if self.artifacts is not None:
                 for ref in self.db.query(
@@ -117,7 +129,7 @@ class Retention:
                     conn.execute("DELETE FROM alert_instances WHERE alert_id = ?", (alert_id,))
                 finally:
                     conn.execute("UPDATE meta SET value = '0' WHERE key = 'retention_delete'")
-        result["alerts_removed"] = len(old)
+        result["alerts_removed"] = len(old) - result["function_tests_removed"]
 
         with self.db.write() as conn:
             result["decoder_events_removed"] = conn.execute(

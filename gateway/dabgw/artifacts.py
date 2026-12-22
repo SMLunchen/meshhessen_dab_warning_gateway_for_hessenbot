@@ -110,6 +110,23 @@ class ArtifactStore:
             log.warning("artefact quota reached: removed %d old file(s)", removed)
         return removed
 
+    def delete_for_alerts(self, alert_ids: list[str], reason: str) -> int:
+        """Delete the finished recordings of the given warning instances. Returns files removed."""
+        removed = 0
+        for start in range(0, len(alert_ids), 200):
+            chunk = alert_ids[start:start + 200]
+            rows = self.db.query(
+                "SELECT id, rel_path FROM raw_artifact_refs WHERE deleted_at IS NULL AND finished_at IS NOT NULL"
+                f" AND alert_id IN ({','.join('?' * len(chunk))})",
+                tuple(chunk),
+            )
+            for row in rows:
+                if row["id"] in self._open:
+                    continue
+                self.delete(row["id"], row["rel_path"], reason)
+                removed += 1
+        return removed
+
     def delete(self, artifact_id: int, rel_path: str, reason: str) -> None:
         with contextlib.suppress(OSError):
             (self.root / rel_path).unlink()

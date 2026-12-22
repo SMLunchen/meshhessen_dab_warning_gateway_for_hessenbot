@@ -61,6 +61,11 @@ DEFAULTS: dict[str, Any] = {
         "journaline_temporal_association": "unknown",  # unknown | complete (after live verification only)
         "content_hint_policy": "conflict_unknown",  # conflict_unknown | classify | annotate_only
         "ews_absent_s": 10.0,  # TS 104 089: no FIG 0/15 for 10 s -> not an EWS ensemble
+        # Test location of the nationwide ASA function test on "DR Deutschland" (5C): a 30 s
+        # test alert every five minutes for the published entry code 1253-3513-3668
+        # (= Z1:894095, Eiffel Tower, Paris). Alerts for exactly that spot are marked as
+        # function test; they are still archived and handed over. Empty list: no marking.
+        "function_test_codes": ["Z1:894095"],
     },
     "bot": {
         "enabled": True,
@@ -100,9 +105,12 @@ DEFAULTS: dict[str, Any] = {
         "audio_post_s": 5.0,
         "audio_max_s": 900.0,
         "artifact_quota_mb": 512,
+        # Recordings of the function test repeat every five minutes; only the latest ones are kept.
+        "function_test_keep": 3,
     },
     "retention": {
         "alerts_days": 365,
+        "function_test_days": 7,  # instances of the ASA function test, delivered or not
         "decoder_events_days": 90,
         "rf_detail_days": 7,
         "rf_rollup_days": 90,
@@ -252,6 +260,7 @@ EDITABLE: dict[str, Callable[[Any], Any]] = {
     "recording.fic_enabled": _boolean,
     "recording.artifact_quota_mb": _number(16, 100_000, integer=True),
     "retention.alerts_days": _number(1, 3650, integer=True),
+    "retention.function_test_days": _number(1, 3650, integer=True),
     "retention.decoder_events_days": _number(1, 3650, integer=True),
     "retention.rf_detail_days": _number(1, 365, integer=True),
     "retention.rf_rollup_days": _number(1, 3650, integer=True),

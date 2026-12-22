@@ -379,6 +379,24 @@ def test_warnings_carry_a_plain_language_area(app_client):
     assert area["location_codes"] == paris and area["description"] is None and "label" not in area
 
 
+def test_function_test_alerts_can_be_kept_out_of_the_list(app_client):
+    client, _ = app_client
+    login(client)
+    paris = ["Z1:894090", "Z1:894091", "Z1:894094", "Z1:894095"]
+    assert client.post("/api/ui/simulate", json={"text": "", "stage": 0, "codes": paris}, headers=CSRF).status_code == 200
+    assert wait_for(lambda: client.get("/api/ui/replay/fixtures").json()["status"]["state"] == "finished")
+    everything = client.get("/api/ui/alerts?ns=test").json()
+    assert everything["total"] == 1 and everything["function_tests"] == 1 and everything["function_tests_hidden"] == 0
+    assert "function_test" in everything["items"][0]["flags"]
+    hidden = client.get("/api/ui/alerts?ns=test&function_test=hide").json()
+    assert hidden["total"] == 0 and hidden["items"] == [] and hidden["function_tests_hidden"] == 1
+    only = client.get("/api/ui/alerts?ns=test&function_test=only").json()
+    assert only["total"] == 1
+    assert client.get("/api/ui/alerts?ns=test&function_test=maybe").status_code == 400
+    summary = client.get("/api/ui/status").json()["function_test"]  # the live receiver has seen none
+    assert summary == {"last_at": None, "total": 0, "last_24h": 0}
+
+
 def test_rejected_events_can_be_set_aside_but_are_never_deleted(app_client):
     client, runtime = app_client
     login(client)

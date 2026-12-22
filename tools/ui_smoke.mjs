@@ -77,6 +77,16 @@ const shot = async (name) => {
   const r = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
   fs.writeFileSync(`${outDir}/${name}.png`, Buffer.from(r.result.data, "base64"));
 };
+// A real mouse click at a relative position inside an element, as a user would do it.
+const clickAt = async (selector, fx, fy) => {
+  const at = await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null;
+    e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.left + r.width * ${fx}, y: r.top + r.height * ${fy} }; })()`);
+  if (!at) return false;
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    await send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+  }
+  return true;
+};
 const describe = () => evaluate(`JSON.stringify({
   hash: location.hash,
   navHidden: document.getElementById('nav').hidden,
@@ -117,6 +127,19 @@ await evaluate(`(() => { const i = document.querySelector('#view form input'); i
 await sleep(3500);
 report.placeSearch = await describe();
 await shot("09b-place-search");
+// Click into the overview map (twice, at different places): each click must show the cell
+// there. The first version failed exactly here, while every scripted lookup worked.
+await evaluate(`location.hash = "#/dashboard"`);
+await sleep(800);
+await evaluate(`document.querySelector('#nav a[href="#/tools"]').click()`);
+await sleep(3000);
+report.mapClicks = [];
+for (const [fx, fy] of [[0.55, 0.45], [0.35, 0.6]]) {
+  await clickAt("#view .map", fx, fy);
+  await sleep(3000);
+  report.mapClicks.push(await describe());
+}
+await shot("09c-map-click");
 // Impatient user: click through all tabs without waiting. Exactly the last page must remain.
 for (const tab of tabs) await evaluate(`document.querySelector('#nav a[href="#/${tab}"]').click()`);
 await evaluate(`document.querySelector('#nav a[href="#/alerts"]').click()`);
@@ -171,6 +194,14 @@ if (report.placeSearch.maps !== 1 || !(report.placeSearch.areaTitle || "").inclu
 }
 if (report.alertDetail.maps !== 1 || !report.alertDetail.areaTitle) {
   failures.push(`warning detail: ${report.alertDetail.maps} maps, area ${report.alertDetail.areaTitle}`);
+}
+for (const [index, r] of report.mapClicks.entries()) {
+  if (r.errors.length || r.maps !== 1 || !r.areaTitle) {
+    failures.push(`click ${index + 1} into the map: ${r.errors.join("; ") || "no result"} (maps ${r.maps}, title ${r.areaTitle})`);
+  }
+}
+if (report.mapClicks.length === 2 && report.mapClicks[0].areaTitle === report.mapClicks[1].areaTitle) {
+  failures.push(`two clicks at different places gave the same place: ${report.mapClicks[0].areaTitle}`);
 }
 for (const name of ["placeSearch", "rapidClicks", "testAlerts", "alertDetail", "testPage", "mobileDashboard"]) {
   const r = report[name];

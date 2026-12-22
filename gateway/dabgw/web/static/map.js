@@ -182,8 +182,9 @@ async function areaMap(container, options) {
       const size = map.latLngToLayerPoint(cellBounds.getNorthEast()).distanceTo(map.latLngToLayerPoint(cellBounds.getSouthWest()));
       if (size < 18) centre.addTo(map); else centre.remove();
     };
-    map.on("zoomend", toggle);
-    map.whenReady(toggle);
+    // Not before the map is ready: the very first "zoomend" fires while Leaflet is still
+    // setting up its drawing layer, and adding the dot at that moment fails.
+    map.whenReady(() => { toggle(); map.on("zoomend", toggle); });
   }
   if (opts.point) {
     L.circleMarker([opts.point.lat, opts.point.lon], { radius: 4, color: colour.page, weight: 2, fillColor: cssVar("--text"), fillOpacity: 1, interactive: false }).addTo(map);

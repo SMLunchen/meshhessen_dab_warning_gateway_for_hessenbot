@@ -87,6 +87,9 @@ docker compose up -d --build
   Test & Replay, Karte & Standort, Einstellungen mit Audit. Warngebiete stehen im Klartext
   da („Raum Kassel (Hessen)“), die Standortcodes werden automatisch übersetzt. Der Browser
   lädt nichts von fremden Servern; Kartenkacheln holt das Gateway selbst und hält sie vor.
+- **ASA-Funktionstest:** Der bundesweite Testalarm auf 5C (alle fünf Minuten, Test-Standort
+  in Paris) wird erkannt, gekennzeichnet und in der Liste ausgeblendet; er dient als
+  Lebenszeichen und verdrängt weder Aufzeichnungen noch Warteschlange echter Warnungen.
 - **Replay:** FIC-Mitschnitte und synthetische Fixtures ohne SDR, deterministisch.
 
 ## Zentrale Entscheidung (Phase 0)

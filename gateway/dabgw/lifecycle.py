@@ -60,7 +60,7 @@ from .envelope import (
 )
 from .ews_tracker import SCOPE_OTHER, SCOPE_TUNED, Observation
 from .fic.fib import EnsembleInfo
-from .relevance import Region
+from .relevance import FUNCTION_TEST_NOTE, Region, is_function_test_area
 from .text import (
     DAB_LANGUAGES,
     EMPTY,
@@ -83,6 +83,7 @@ STATE_LAPSED = "lapsed"
 STATE_DISCARDED = "discarded"
 
 PERSIST_INTERVAL_S = 5.0
+FLAG_FUNCTION_TEST = "function_test"
 END_REPEAT_WINDOW_S = 30.0  # repetitions of the End form still belong to the alert that ended
 MAX_REVISIONS_PER_INSTANCE = 500
 """Runaway protection: an instance never produces more revisions than this."""
@@ -745,6 +746,13 @@ class AlertLifecycle:
         if relevance == "outside" and not state.area_complete:
             relevance = "unknown"  # the missing part of the alert set may still touch the region
         state.relevance = relevance
+        # The nationwide function test addresses one published test spot. Marking it changes
+        # nothing about what was signalled (stage, test status) and nothing about the hand-over.
+        state.flags = [f for f in state.flags if f != FLAG_FUNCTION_TEST]
+        state.notes = [n for n in state.notes if not n.startswith(FUNCTION_TEST_NOTE)]
+        if state.area_complete and is_function_test_area(state.codes, self.cfg.get("function_test_codes") or []):
+            state.flags.append(FLAG_FUNCTION_TEST)
+            state.notes.append(f"{FUNCTION_TEST_NOTE}: area is the published test location of the ASA function test")
 
     def _update_area(self, state: AlertState, obs: Observation) -> None:
         """A different or completed alert area is a relevant change."""

@@ -294,9 +294,13 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
     async def alerts(
         request: Request, ns: str = "live", q: str = "", phase: str = "", test: str = "", content: str = "",
         relevance: str = "", scope: str = "", since: str = "", until: str = "", limit: int = 100, offset: int = 0,
+        function_test: str = "all",
     ):  # fmt: skip
+        """``function_test``: all | hide | only - the nationwide ASA function test repeats every five minutes."""
         need(request)
         db = namespace(ns)
+        if function_test not in ("all", "hide", "only"):
+            raise HTTPException(400, "function_test: all, hide oder only")
         where, params = ["1=1"], []
         for column, value in (("i.phase", phase), ("i.test_status", test), ("i.content_status", content),
                               ("i.relevance", relevance), ("i.scope", scope)):  # fmt: skip
@@ -316,6 +320,13 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
                 " WHERE r.alert_id = i.alert_id AND r.original_text LIKE ?))"
             )
             params += [like, like, like]
+        function_tests = db.scalar(
+            f"SELECT COUNT(*) FROM alert_instances i WHERE {' AND '.join(where)} AND i.flags LIKE ?",
+            (*params, store.FUNCTION_TEST_LIKE),
+        )
+        if function_test != "all":
+            where.append("i.flags LIKE ?" if function_test == "only" else "i.flags NOT LIKE ?")
+            params.append(store.FUNCTION_TEST_LIKE)
         limit, offset = max(1, min(limit, 500)), max(0, offset)
         sql = (
             "SELECT i.*, (SELECT r.original_text FROM alert_revisions r WHERE r.alert_id = i.alert_id"
@@ -341,7 +352,9 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             item["area"] = describe(runtime_info.get("codes") or [], item.get("relevance"))
             items.append(item)
         total = db.scalar(f"SELECT COUNT(*) FROM alert_instances i WHERE {' AND '.join(where)}", tuple(params))
-        return {"ns": ns, "total": total, "items": items, "region_name": runtime.pipeline.lifecycle.region.name}
+        return {"ns": ns, "total": total, "items": items, "region_name": runtime.pipeline.lifecycle.region.name,
+                "function_tests": int(function_tests or 0),
+                "function_tests_hidden": int(function_tests or 0) if function_test == "hide" else 0}
 
     def describe(codes: list[str], relevance: str | None) -> dict[str, Any] | None:
         """Plain-language reading aid for a list of location codes (never part of an event)."""
