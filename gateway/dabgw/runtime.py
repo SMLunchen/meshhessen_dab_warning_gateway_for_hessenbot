@@ -507,8 +507,10 @@ class TestBench:
         if self._transport is None:
             target = str(self.rt.settings.get("replay.target_url") or "")
             if target:
-                # An explicitly configured test bot. Events still carry mode = replay/simulation.
-                self._transport = HttpTransport(target, Settings.bot_token(), None, 3.0, 10.0)
+                # An explicitly configured test bot (file or environment only, never the web
+                # interface). Events still carry mode = replay/simulation.
+                ca_file = str(self.rt.settings.get("bot.ca_file") or "") or None
+                self._transport = HttpTransport(target, Settings.bot_token(), ca_file, 3.0, 10.0)
             elif self.bot is not None:
                 self._transport = SimulatedBotTransport(self.bot, SIMULATED_TOKEN)
         return (self._transport, None) if self._transport else (None, "Test-Namespace nicht geöffnet")

@@ -1,9 +1,18 @@
 # Entwicklungsauftrag – Hessenbot: externe Warnquellen und DAB+-Integration
 
-**Version:** 1.0 – Entwurf · 22.12.2026  
+**Version:** 1.1 – Entwurf · 22.12.2026 (ergänzt nach Umsetzung des Gateways 0.1.0)  
 **Zielprojekt:** [chrishaef/Hessenbot](https://github.com/chrishaef/Hessenbot)  
-**Gegenstelle:** MeshHessen DAB+ Warning Gateway  
-**Schnittstellenvertrag:** Abschnitt 5 und 6 des begleitenden Dokuments `MeshHessen_DAB_Warndecoder_Entwicklungsauftrag.md` (API v1); beide Aufträge müssen gemeinsam implementiert und getestet werden.
+**Gegenstelle:** MeshHessen DAB+ Warning Gateway – [SMLunchen/meshhessen_dab_warning_gateway_for_hessenbot](https://github.com/SMLunchen/meshhessen_dab_warning_gateway_for_hessenbot)  
+**Schnittstellenvertrag:** Abschnitt 5 und 6 des begleitenden Dokuments `MeshHessen_DAB_Warndecoder_Entwicklungsauftrag.md` (API v1); beide Aufträge müssen gemeinsam implementiert und getestet werden. Die maschinenlesbare, verbindliche Fassung liegt im Gateway-Repository unter [`contracts/`](contracts/README.md): JSON Schema 2020-12, OpenAPI 3.1 und gemeinsame Fixtures.
+
+> **Änderungen in 1.1** (das Gateway ist inzwischen implementiert, der Vertrag ist in der Richtung unverändert):
+> - Neu **3.4 Netzwerk und Erreichbarkeit**: Wer verbindet sich wohin, was der Bot anbieten muss, Aufstellung auf demselben Gerät und auf getrennten Geräten.
+> - Neu **3.5 Präzisierungen aus der Gateway-Umsetzung**: Festlegungen, die Version 1.0 offen ließ und auf die sich der Bot einstellen muss.
+> - Neu **3.6 Entwickeln und Prüfen gegen das Gateway**: Dev-Stack ohne SDR und Prüfwerkzeug für den Ingest.
+> - `GET /api/v1/warnings/health` ist nicht mehr optional (3.1); Verhalten des Gateways bei den einzelnen Antworten ist konkretisiert (3.3).
+> - Abschnitt 4.1, 12 und 13 an den Stand angepasst.
+>
+> Stand der Gegenstelle: gegen synthetische, normgerecht erzeugte Daten getestet, **noch nicht an einem realen DAB-Signal**. Welche Textkomponente ASA DE real trägt, ist offen; der Bot muss deshalb besonders den Fall „Signalisierung ohne Text“ sauber beherrschen.
 
 ## 1. Ausgangslage und Ziel
 
@@ -50,10 +59,10 @@ Der vorhandene Bot bleibt zentrale fachliche Instanz. Wenn bereits ein Warnspeic
 |---|---|
 | POST /api/v1/warnings/ingest | Persistente Übernahme einer Warnrevision oder eines Aufbereitungsergebnisses |
 | POST /api/v1/warnings/receivers/status | Empfängerzustand/Heartbeat (keine neue Warnung) |
-| GET /api/v1/warnings/health | Authentifizierter Dienstzustand, optional für Betriebsintegration; keine vertraulichen Daten |
+| GET /api/v1/warnings/health | Authentifizierter Dienstzustand ohne vertrauliche Daten. **Erforderlich:** Das Gateway nutzt ihn für „Bot-Verbindung testen“. 200 mit `{"status": "ok"}` bei gültigem Token, 401 ohne bzw. mit unbekanntem Token |
 | GET /api/v1/warnings/active | Optionale lokale Leseschnittstelle für Diagnose/Client-Integration, paginiert, Zugriff geschützt |
 
-Die beiden POST-Verträge einschließlich JSON-Beispielen, Typen, Enums, Reply-Semantik und AUX-Contract sind im Gateway-Auftrag Abschnitt 5/6 vollständig beschrieben und gelten verbindlich. OpenAPI und JSON Schema als gemeinsam gepflegte Dateien in beiden Repositories übernehmen; API-Version und Kompatibilität in CI prüfen. Eine externe Quelle erhält keine Möglichkeit, direkt einen Sendebefehl oder einen unvalidierten HF-Kanal zu übergeben.
+Die beiden POST-Verträge einschließlich JSON-Beispielen, Typen, Enums, Reply-Semantik und AUX-Contract sind im Gateway-Auftrag Abschnitt 5/6 vollständig beschrieben und gelten verbindlich. OpenAPI und JSON Schema liegen als Dateien im Gateway-Repository unter `contracts/` vor und sind **unverändert** in das Hessenbot-Repository zu übernehmen (Kopie mit festgehaltenem Stand oder Submodul); API-Version und Kompatibilität in CI prüfen. Wo dieser Text und das Schema voneinander abweichen, gilt das Schema; Abweichungen bitte melden statt auf einer Seite zu korrigieren. Eine externe Quelle erhält keine Möglichkeit, direkt einen Sendebefehl oder einen unvalidierten HF-Kanal zu übergeben.
 
 ### 3.2 Eingehende Daten
 
@@ -84,6 +93,96 @@ Keine CAP-Daten vortäuschen, wenn DAB diese nicht übermittelt. Nicht alle CAP-
 
 HTTP-ACK und Fehlercodes siehe verbindlichen Gateway-Vertrag. ACK bedeutet gespeicherte Übernahme, keine Aussendefreigabe, kein Funk-ACK und keine bestätigte Zustellung beim Endgerät.
 
+**So verhält sich das Gateway – darauf muss der Ingest eingestellt sein:**
+
+| Antwort des Bots | Reaktion des Gateways |
+|---|---|
+| 201 / 200 mit ACK `{"event_id": <gesendete ID>, "status": "accepted", "stored": true, "duplicate": <bool>}` | Ereignis gilt als übergeben. Fehlt ein Feld, steht eine andere `event_id` darin oder ist `stored` nicht `true`, wird das ACK **verworfen** und derselbe Request wiederholt |
+| 400 / 413 / 422 | Dead Letter mit Ursache, **keine** Wiederholung; spätere Ereignisse derselben Warninstanz werden trotzdem gesendet. Deshalb nie 4xx für vorübergehende Probleme verwenden |
+| 409 | Zustand „Konflikt“, keine Wiederholung, manuelle Klärung |
+| 401 / 403 | Zustellung **aller** Ereignisse pausiert, Alarm in der Gateway-Oberfläche, neuer Versuch alle 60 s. Nichts geht verloren |
+| 429 / 5xx / andere Codes / keine Antwort | Wiederholung mit Backoff 1, 2, 4 … 60 s plus Jitter; `Retry-After` (Sekunden) wird beachtet |
+| 3xx | wird **nicht** verfolgt (das Token wandert nie zu einem anderen Host) und wie ein Fehler wiederholt |
+
+- **Wiederholungen sind bytegleich**: gleiche `event_id`, gleicher Body (kanonisches JSON, UTF-8, Schlüssel sortiert, ohne Leerraum). Ein Vergleich über den Hash des Bodys genügt für „identische Wiederholung → 200“.
+- **Parallelität:** Ereignisse verschiedener Warninstanzen kommen gleichzeitig (Standard bis zu 4 parallele Requests). Je `gateway_id` + `alert_id` kommt immer nur ein Request zur Zeit, in aufsteigender Reihenfolge. Der Ingest muss parallele Requests transaktionssicher verarbeiten.
+- **Zeitlimits:** Verbindungsaufbau 3 s, gesamter Request 10 s. Antwortet der Bot später, sendet das Gateway erneut – der Bot sieht dann eine Wiederholung eines bereits gespeicherten Ereignisses und muss mit 200 antworten.
+- **Nachlieferung:** Nach einem Ausfall sendet das Gateway alles Aufgelaufene mit dem **ursprünglichen** `observed_at`. Alter und Gültigkeit bewertet der Bot (Abschnitt 5.2).
+- **Empfängerstatus** kommt alle 60 s (einstellbar) über einen eigenen, verlustbehafteten Weg; er wird nie nachgeliefert.
+
+### 3.4 Netzwerk und Erreichbarkeit (MUST)
+
+**Richtung:** Das Gateway baut die Verbindung auf, der Hessenbot nimmt sie an. Der Bot ist HTTP-Server, das Gateway HTTP-Client; der Bot verbindet sich nie zum Gateway. Folgen:
+
+- Der Bot muss einen **lauschenden Port** für die Ingest-API anbieten, den das Gateway erreicht. Das Gateway darf dafür hinter NAT stehen, der Bot nicht.
+- Bind-Adresse, Port und TLS (Zertifikat, Schlüssel) des Ingest-Listeners müssen **konfigurierbar** sein und vom öffentlichen Webportal getrennt bleiben (eigener Port oder eigener, nicht öffentlich weitergeleiteter Listener).
+- Token je Gateway provisionieren und an genau eine `gateway_id` binden (Portal-Admin, Abschnitt 10). Das Gateway liest den Token aus einer Secret-Datei.
+- Mehrere Gateways senden an denselben Listener, jedes mit eigenem Token.
+
+Zwei Aufstellungen müssen funktionieren:
+
+| | Bot und Gateway auf **demselben Gerät** | Bot auf einem **anderen Gerät** im lokalen Netz |
+|---|---|---|
+| Bot lauscht auf | `0.0.0.0` oder die Adresse der Docker-Bridge (meist `172.17.0.1`), wenn das Gateway – wie ausgeliefert – im Container läuft. `127.0.0.1` genügt nur, wenn das Gateway ohne Container läuft | LAN-Adresse des Bot-Rechners oder `0.0.0.0` |
+| Gateway-Einstellung `bot.url` | `http://host.docker.internal:<port>` (Gateway im Container) bzw. `http://127.0.0.1:<port>` (ohne Container) | `https://<name-oder-ip>:<port>` |
+| Transportsicherung | HTTP ohne TLS ist zulässig, weil der Verkehr das Gerät nicht verlässt | TLS mit lokaler CA; die CA-Datei wird am Gateway hinterlegt (`bot.ca_file`). Das Zertifikat muss den verwendeten Namen bzw. die IP-Adresse als SAN enthalten. Unverschlüsselt nur über einen gesicherten Tunnel (z. B. WireGuard) und nur mit dem bewusst gesetzten Schalter `bot.allow_insecure_http` |
+| Firewall am Bot-Rechner | Port nur für das Docker-Netz bzw. lokal öffnen, nicht für das LAN | Port nur für die Adresse(n) der Gateways öffnen |
+| Namensauflösung | keine nötig | statische IP oder lokal auflösbarer Name; kein externer DNS |
+
+Hinweise:
+
+- **`127.0.0.1` im Gateway-Container ist der Container selbst**, nicht der Rechner. Ein Bot, der auf dem Host nur an `127.0.0.1` gebunden ist, ist unter Linux aus einem Container **nicht** erreichbar. Das ist der häufigste Fehler bei der Aufstellung auf einem Gerät.
+- Laufen **beide in Docker** auf demselben Gerät, ist ein gemeinsames Docker-Netz am einfachsten: `bot.url = "http://<servicename>:<port>"`, und der Servicename wird am Gateway in `bot.local_http_hosts` eingetragen.
+- Das Gateway sendet über unverschlüsseltes HTTP nur an Loopback und an Namen aus `bot.local_http_hosts`, die auf lokale (private) Adressen zeigen. Alles andere verlangt HTTPS oder den ausdrücklichen Schalter. Der Bot darf deshalb nicht davon ausgehen, dass ein Gateway von einem anderen Gerät ohne TLS anklopft.
+- Kein Proxy, keine Weiterleitung, keine Abhängigkeit von Internet, öffentlichem DNS oder NTP auf diesem Weg.
+- **Geprüft** (Docker Desktop, 22.12.2026): Container → `host.docker.internal` und Container → LAN-Adresse funktionieren, Container → `127.0.0.1` schlägt wie erwartet fehl. Das Verhalten auf dem Raspberry Pi unter Linux (Bind an Bridge-Adresse) ist beim ersten gemeinsamen Aufbau zu bestätigen.
+
+### 3.5 Präzisierungen aus der Gateway-Umsetzung
+
+Version 1.0 ließ einige Punkte offen. Sie sind im Gateway festgelegt, in `contracts/README.md` vollständig aufgeführt und für den Bot wie folgt relevant:
+
+- **Eine `alert_id` ist eine Alarmmeldung** (Trigger bis End der ASA-Aussendung), nicht ein ganzer Vorfall. Folgemeldungen desselben Vorfalls (Stage Update oder Repeat) kommen als **neue** `alert_id` mit gleichem `source.ensemble_id` und `source.incident_id`. Die Zusammenführung zum `warning_incident` (Abschnitt 4 und 5.1 Stufe 3) ist Aufgabe des Bots. Der Incident Identifier wird vom Sender wiederverwendet: Eine Start-Stage (`stage_raw` 0 oder 4) beginnt normgemäß einen neuen Vorfall.
+- **`revision` zählt jedes Originalereignis** einer `alert_id` hoch, auch `warning.transmission_ended`. Ein `warning.enriched` trägt die Revision, aus der es berechnet wurde.
+- **Typische Ereignisfolge** einer Meldung mit Text: `observed` (ohne Text) → `updated` (Text, `content_status = partial`) → `updated` (`complete`) → `transmission_ended`. Ohne Text: `observed` → `transmission_ended`.
+- **Was das Gateway nie sendet:** ein Ereignis für die Pre-trigger-Phase (`source.phase` ist nur `trigger`, `sustain`, `end` oder `unknown`) und – in Version 0.1.0 – `warning.all_clear`. Entwarnungs-Wortlaut im Text wird nur als Hinweis in `evidence.notes` vermerkt (`content_hint:all_clear_wording…`); die Bewertung nach Abschnitt 4.1 bleibt beim Bot bzw. beim Betreiber.
+- **`warning.transmission_ended` mit `source.phase = unknown`** bedeutet: Die End-Phase wurde nicht beobachtet, das Ende ist aus späterer Signalisierung erschlossen (Hinweis `end_phase_not_observed:…`). In keinem Fall eine Entwarnung.
+- **Verweis auf ein anderes Ensemble:** `source.other_ensemble_id` ist gesetzt, Dienst und Sub-Channel sind `null`, es gibt keinen Text und **kein** `transmission_ended`. Der Bot darf darauf nicht warten.
+- **Einstieg mitten in einer Meldung:** `stage_raw` und `incident_id` sind `null`, `kind` und `test_status` sind `unknown`, das Gebiet ist unbekannt.
+- **`test_status`:** Stage 7 → `test`. Nennt der Text die Meldung ausdrücklich Probe oder Übung, obwohl die Signalisierung „echt“ sagt, meldet das Gateway `unknown` mit dem Hinweis `test_status_conflict…`. `unknown` ist nach Abschnitt 8.3 nie automatisch sendefähig.
+- **`content_status = complete`** heißt: ein vollständiger Umlauf der Textlabels oder die End-Phase wurde beobachtet. Journaline-Text kommt standardmäßig als `unknown` (nur zeitlich zugeordnet).
+- **Gebiet:** `area.scope = ensemble` (ohne Location Codes signalisiert, keine Geometrie), `coded` (Location Codes in der Notation `Z1:92C`, Geometrie als `MultiPolygon`) oder `unknown`. `area.status = partial` bei unvollständig empfangenem Alert Set. Die Geometrie sind die signalisierten Zellen, keine Verwaltungsgrenzen.
+- **IDs:** `ensemble_id` 4 Hex-Ziffern groß ohne Präfix, `ecc` 2, `service_id` 4 oder 8; `subchannel_id` und `incident_id` sind Zahlen.
+- **`evidence.notes`** sind Freitext für Menschen mit stabilem Präfix vor dem ersten Doppelpunkt (Liste in `contracts/README.md`). Für Entscheidungen des Bots sind die strukturierten Felder maßgeblich; einzig `possible_continuation_of:<alert_id>` ist als Korrelationshinweis gedacht.
+- **Empfangszustand:** Die Achse „Übertragungszustand DAB“ aus 4.1 speist sich aus `source.phase` der Ereignisse. Den Wert `receive_unknown` leitet der Bot aus dem Empfängerstatus ab: `receiver_state` ungleich `receiving`/`degraded`, `asa_state = unknown` oder ein veralteter Status.
+- **AUX-Ergebnisse:** Das Gateway übergibt Ergebnisse mit Status `candidate`, `no_summary` und `over_budget`. Im Schattenbetrieb des Gateways kommt nichts. Technisch geprüft hat das Gateway bereits Job, Revision, Hash, Belegspannen und Bytebudget; die Prüfungen nach Abschnitt 7.2 bleiben vollständig beim Bot.
+- **Additive Felder gegenüber Version 1.0:** `source.decoder_commit`, im Empfängerstatus `ensemble_id` und `uptime_s`, im Processor-Ergebnis `applied_rules`. Unbekannte Felder sind nach den Kompatibilitätsregeln zu ignorieren.
+
+### 3.6 Entwickeln und Prüfen gegen das Gateway
+
+Der Ingest lässt sich ohne SDR und ohne Funk vollständig entwickeln:
+
+1. **Prüfwerkzeug** – verhält sich wie das Gateway und prüft jede Antwort, auf die es sich verlässt (ACK, Duplikat, Konflikt, Authentifizierung, Schemafehler, Größenlimit, Reihenfolge, parallele Zustellung, Empfängerstatus, Health). Nur Python-Standardbibliothek:
+
+   ```sh
+   python tools/check_bot_ingest.py --url http://127.0.0.1:8443 --token <Token> --gateway-id <ID>
+   python tools/check_bot_ingest.py --url https://hessenbot.lan:8443 --ca-file local-ca.pem --token … --gateway-id …
+   ```
+
+   Alles Gesendete trägt `mode = replay`; ein korrekter Bot speichert es und sendet nichts. Die IDs werden je Lauf neu erzeugt, der Test ist also wiederholbar.
+
+2. **Dev-Stack des Gateways** – das echte Gateway ohne Decoder; Fixtures werden über die Oberfläche („Test & Replay“) abgespielt und per HTTP an den eigenen Bot geschickt:
+
+   ```sh
+   BOT_URL=http://host.docker.internal:8443 REPLAY_TARGET_URL=http://host.docker.internal:8443 \
+   BOT_TOKEN=<Token> GATEWAY_ID=<ID> docker compose -f compose.dev.yml up --build
+   ```
+
+   `BOT_URL` bedient den Live-Weg (Verbindungstest, Empfängerstatus alle 60 s), `REPLAY_TARGET_URL` die abgespielten Fixtures. Für einen Bot auf einem anderen Gerät dessen Adresse einsetzen.
+
+3. **Referenz der Bot-Seite** – `gateway/dabgw/botmock/` implementiert genau die Ingest-Semantik aus 3.3 (ohne jede Bot-Logik) und dient als Vergleich; `tests/contract/` zeigt die erwarteten Antworten.
+
+4. **Fixtures** – `contracts/fixtures/envelopes/*.json` sind die Ereignisse, die das Gateway aus den Replay-Zeitleisten erzeugt: Test-Stage mit Text, Signal ohne Text, später eintreffender mehrteiliger Text, verpasste End-Phase, Verweis auf anderes Ensemble, Update-Stage nach Start, nur Heartbeat. Sie eignen sich direkt für B02 bis B07, B10, B11 und B14.
+
 ## 4. Gemeinsames Warnungsdatenmodell
 
 Alle Quellen über Adapter in ein gemeinsames internes Modell überführen. Bestehende CAP-basierte Quellen weiterhin mit ihren vollständigen Metadaten verarbeiten. Keine Felder in den Originaldatensätzen ändern.
@@ -111,6 +210,8 @@ Falls das bestehende Datenbankmodell andere Tabellen erfordert, gleichwertig int
 | Verarbeitung/Zustellung | stored, held, candidate, approved, queued, attempted, accepted_by_transport, failed, uncertain |
 
 Hinzu kommen test_status (test/actual/unknown), mode (live/replay/simulation), Textstatus und Quellenqualität.
+
+Zur ersten Achse: `pre_trigger` kommt vom Gateway nie als Ereignis an (eine Vorankündigung wird dort nur lokal vermerkt); `receive_unknown` steht in keinem Ereignis, sondern ergibt sich aus dem Empfängerstatus (siehe 3.5).
 
 **Nicht verhandelbar:**
 - ASA-Endphase, Verstummen des Senders, Ablauf des Heartbeats, Verlust des Gateways oder Ende einer Gültigkeitsfrist sind **keine amtliche Entwarnung**.
@@ -196,7 +297,7 @@ Die Testkennzeichnung ist Teil des Budgets. W7F2 ist eine Bot-lokale Referenz, k
 
 Ein lokal funktionierender DAB-Receiver alleine genügt nicht. Der komplette Pfad DAB-Gateway → Hessenbot → Meshtastic-Gerät muss offline erreichbar und stromversorgt sein.
 
-- Gateway sendet an eine lokal erreichbare Bot-IP bzw. einen lokal auflösbaren Namen.
+- Gateway sendet an eine lokal erreichbare Bot-IP bzw. einen lokal auflösbaren Namen; der Bot kann auf demselben Gerät oder auf einem anderen Gerät im lokalen Netz laufen (Anforderungen an Bind-Adresse, TLS und Firewall in 3.4).
 - Der Hessenbot muss ohne externe APIs starten und Warnungsspeicher, DAB-Ingest und Detailanfragen weiterhin bedienen können. Fehlschläge der NINA-/KATWARN-Onlineadapter nur als Quelle offline behandeln; keine blockierende Initialisierung.
 - Vorhandenen direkten Meshtastic-Transport (TCP zu lokalem Node; ggf. USB/seriell) nutzen/erweitern. MQTT nur optionaler Transport. Dokumentierter Nachweis mit abgeschaltetem Internet und öffentlichem MQTT-Broker.
 - Im Krisenfall, wenn der zentral betriebene Hessenbot nicht über das lokale LAN erreichbar ist: als Ausbau eine lokale abgespeckte Bot-Instanz oder lokale Warning-Core-Instanz vorsehen. Der DAB-Gateway sammelt bis dahin persistent; er wird nicht automatisch selbst zum Sender.
@@ -295,12 +396,14 @@ Keine Meldung darf als allgemein warnungsfrei interpretiert werden, wenn Daten v
 | B22 | Warnmeldungssturm / Gateway-Retry-Sturm | Begrenzter Ressourcenverbrauch, priorisierte Behandlung, verantwortbare Funklast |
 | B23 | Gemeinsame Live-E2E-Abnahme | Sobald reale DAB-Aussendung nachweisbar: identische Revision von Originalaufnahme bis Bot-Archiv und kontrollierte Testentscheidung; bis dahin Live-Abnahme als offen ausweisen |
 
-Zusätzlicher Zielwert: Bei gesundem lokalem LAN und normaler Last ACK innerhalb 2 Sekunden nach Eingang, Verarbeitung unabhängig von RF. Keine garantierte RF-Zustellzeit. Replay/Contract-Tests können die API vor Fertigstellung des SDR-Gateways prüfen.
+Zusätzlicher Zielwert: Bei gesundem lokalem LAN und normaler Last ACK innerhalb 2 Sekunden nach Eingang, Verarbeitung unabhängig von RF. Keine garantierte RF-Zustellzeit. Harte Grenze ist das Zeitlimit des Gateways von 10 Sekunden je Request.
+
+**Vorab-Abnahme des Ingest:** `tools/check_bot_ingest.py` aus dem Gateway-Repository muss ohne `FAIL` durchlaufen, einmal gegen den Bot auf demselben Gerät und einmal über das Netz von einem anderen Gerät (3.4, 3.6). Das deckt B02 bis B05, B11 (teilweise) und B18 auf Schnittstellenebene ab; die fachlichen Tests (Korrelation, Geofilter, Message Builder, Versand) ersetzt es nicht.
 
 ## 13. Meilensteine
 
 1. Bestehenden Hessenbot analysieren: Warnquellen, Cache/DB, Webportal, Sendewarteschlange, TCP/MQTT und Offline-Start. Integrationsentscheid dokumentieren.
-2. Gemeinsame OpenAPI-/JSON-Schema- und Mock-Fixtures veröffentlichen; Bot-Ingest samt Authentifizierung, Datenbankmigration, ACK/Idempotenz.
+2. Gemeinsame OpenAPI-/JSON-Schema-Dateien und Fixtures aus dem Gateway-Repository (`contracts/`) übernehmen – sie liegen vor; Bot-Ingest samt konfigurierbarem Listener (3.4), Authentifizierung, Datenbankmigration, ACK/Idempotenz; Prüfwerkzeug aus 3.6 läuft fehlerfrei.
 3. Gemeinsame Warnverwaltung, Lebenszyklus, Korrelation, Geofilter, Originalarchiv und Receiver-Status.
 4. AUX-Kandidaten und sichere Message-Builder-Policy; Byte-/Regressions-Tests, keine automatische Freigabe generativer Modelle.
 5. Webportal, Abfragen, Sendewarteschlange/Betriebsmodi, kontrollierte lokale RF-Integration.

@@ -21,8 +21,11 @@ Stand 22.12.2026, Version 0.1.0. Diese Liste gehört zu den Lieferobjekten des A
    eine Entwarnung über ASA ausstrahlt und an die Vorwarnung bindet. Erst nach Analyse
    realer Aussendungen entscheiden und dann mit Fixtures absichern.
 4. **Hessenbot-Seite existiert noch nicht.** Getestet wurde gegen die mitgelieferte
-   Referenz der Bot-Seite (`dabgw.botmock`). Die gemeinsamen Fixtures und Contract-Tests
-   sind für den realen Ingest vorbereitet (`contracts/`), aber dort nicht gelaufen.
+   Referenz der Bot-Seite (`dabgw.botmock`), auch über das Netz: Bot auf derselben Maschine
+   (`host.docker.internal`), über die LAN-Adresse und über HTTPS mit lokaler CA. Für den
+   realen Ingest stehen `tools/check_bot_ingest.py`, die Fixtures und der Dev-Stack bereit
+   (Hessenbot-Auftrag 3.4 bis 3.6); dort gelaufen ist noch nichts. Die Aufstellung auf
+   einem Gerät unter Linux (Bot muss an der Docker-Bridge lauschen) ist am Pi zu bestätigen.
 
 ## Fachliche Einschränkungen
 
@@ -58,9 +61,12 @@ Stand 22.12.2026, Version 0.1.0. Diese Liste gehört zu den Lieferobjekten des A
     (Hashes) sind gepinnt, `debian:bookworm-slim` und `python:3.12-slim-bookworm` noch
     über Tags. Beim ersten Release-Build Digests eintragen
     ([betrieb.md](betrieb.md), Abschnitt 2).
-15. **Oberfläche nicht im Browser gesichtet.** API, Auslieferung, CSP und JavaScript-Syntax
-    sind geprüft; Layout, Diagramme, Bedienbarkeit und Darstellung im Dunkelmodus hat noch
-    niemand gesehen. Erste Sichtung am besten mit `compose.dev.yml` und einem Replay.
+15. **Oberfläche nur ohne Empfangsdaten gesichtet.** Die erste Fassung lief im Browser gar
+    nicht (Namenskollision zweier Skripte, kein Tab reagierte) – gefunden beim ersten
+    Anklicken, behoben, und seither durch `tests/integration/test_web_scripts.py` und den
+    Browser-Durchlauf `tools/ui_smoke.mjs` abgesichert. Gesehen wurden alle Bereiche mit
+    Replay-Daten, hell, dunkel und schmal. Diagramme mit echten Messwerten, die Karte mit
+    Gebieten in Hessen und die Audiowiedergabe hat noch niemand gesehen.
 16. **Betriebsschritte am Pi unerprobt** (udev, Treibersperre, Gruppen-ID, Hotplug mit
     echtem Stick, Temperatur-/Zeitstatus im Container).
 17. **Sitzungen der Oberfläche liegen im Arbeitsspeicher**; ein Neustart meldet alle ab.

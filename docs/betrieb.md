@@ -95,12 +95,42 @@ printf '%s' '<Token aus dem Hessenbot>' > secrets/bot_token
 | Token und Passwörter | nur als Dateien unter `secrets/` |
 | Veröffentlichte Adresse der Oberfläche | `.env`: `GATEWAY_UI_BIND`, `GATEWAY_UI_PORT` |
 
-**Hessenbot-Ziel:** statische IP oder lokal auflösbarer Name, z. B.
-`https://hessenbot.lan:8443`. TLS mit lokaler CA: CA-Zertifikat nach
-`config/local-ca.pem` legen und `bot.ca_file = "/config/local-ca.pem"` setzen. Unverschlüsseltes
-HTTP wird nur zu Loopback-Zielen akzeptiert; für einen abgesicherten Tunnel muss
-`bot.allow_insecure_http = true` bewusst in der Datei gesetzt werden (nicht über die
-Oberfläche änderbar).
+**Hessenbot-Ziel.** Das Gateway baut die Verbindung zum Bot auf; der Bot bietet die
+Ingest-API an. Beide Aufstellungen werden unterstützt:
+
+| Aufstellung | `bot.url` | Voraussetzung |
+|---|---|---|
+| Bot auf **demselben Gerät** (Host-Prozess) | `http://host.docker.internal:<port>` | Der Bot lauscht auf `0.0.0.0` oder der Docker-Bridge-Adresse. Unter Linux reicht `127.0.0.1` **nicht**: aus dem Container ist das Loopback des Hosts nicht erreichbar. Host-Firewall: Port für das Docker-Netz freigeben, nicht für das LAN |
+| Bot auf demselben Gerät **in Docker** | `http://<servicename>:<port>` | beide Container im selben Docker-Netz; Servicename in `bot.local_http_hosts` eintragen |
+| Bot auf einem **anderen Gerät** | `https://<name-oder-ip>:<port>` | TLS mit lokaler CA, siehe unten; statische IP oder lokal auflösbarer Name |
+
+`127.0.0.1` in `bot.url` meint aus Sicht des Gateway-Containers den Container selbst und
+funktioniert nur, wenn das Gateway ohne Container betrieben wird.
+
+Unverschlüsseltes HTTP sendet das Gateway nur an Ziele auf demselben Gerät (Loopback und
+Namen aus `bot.local_http_hosts`, sofern sie auf private Adressen zeigen). Für ein anderes
+Gerät ist HTTPS vorgesehen. Für einen abgesicherten Tunnel (z. B. WireGuard) kann
+`bot.allow_insecure_http = true` bewusst in der Datei gesetzt werden; über die Oberfläche
+ist das nicht änderbar.
+
+**TLS mit lokaler CA** (ohne Internet, einmalig; in dieser Form am 22.12.2026 geprüft):
+
+```sh
+# CA
+openssl req -x509 -newkey rsa:4096 -nodes -days 3650 -keyout ca.key -out local-ca.pem -subj "/CN=MeshHessen Local CA"
+# Zertifikat für den Bot: Name UND IP als SAN, sonst lehnt das Gateway die Verbindung ab
+openssl req -newkey rsa:2048 -nodes -keyout bot.key -out bot.csr -subj "/CN=hessenbot.lan"
+printf "subjectAltName=DNS:hessenbot.lan,IP:192.168.1.50\n" > san.cnf
+openssl x509 -req -in bot.csr -CA local-ca.pem -CAkey ca.key -CAcreateserial -days 825 -out bot.pem -extfile san.cnf
+```
+
+`bot.pem` und `bot.key` bekommt der Hessenbot, `local-ca.pem` kommt nach
+`config/local-ca.pem` und `bot.ca_file = "/config/local-ca.pem"` wird gesetzt. `ca.key`
+gehört nicht auf den Pi.
+
+Prüfen: Oberfläche → Einstellungen → „Bot-Verbindung testen“. Die Kachel „Hessenbot-API“
+in der Übersicht zeigt, wie verbunden wird (TLS, HTTP gleiches Gerät, HTTP ausdrücklich
+erlaubt). Vom Bot-Rechner aus prüft `tools/check_bot_ingest.py` die Ingest-API selbst.
 
 **Oberfläche:** Standard ist `127.0.0.1:8080` (nur am Pi erreichbar, z. B. per SSH-Tunnel).
 Für Zugriff aus dem lokalen Netz `GATEWAY_UI_BIND` auf die LAN-Adresse des Pi setzen. Den
@@ -182,6 +212,10 @@ erkennt Duplikate).
 | „Integritätsprüfung fehlgeschlagen“ | Dienst stoppen, `gateway.sqlite*` sichern, letztes Backup einspielen; Metrikdatenbank darf gelöscht werden |
 | Gateway startet in Schleife | `docker compose logs gateway`; bei „schema version … is newer“ wurde ein älteres Image gestartet |
 | Speicher knapp | Aufzeichnungen werden automatisch ausgesetzt; Kontingent/Aufbewahrung senken oder Datenträger vergrößern |
+
+| Bot-Verbindungstest: „Connection refused“ bei Bot auf demselben Gerät | Bot lauscht nur auf `127.0.0.1`, oder `bot.url` zeigt auf `127.0.0.1` statt `host.docker.internal` |
+| Bot-Verbindungstest: „CERTIFICATE_VERIFY_FAILED“ | `bot.ca_file` fehlt oder das Zertifikat enthält den in `bot.url` verwendeten Namen bzw. die IP nicht als SAN |
+| „host.docker.internal ist nicht auflösbar“ | `extra_hosts` fehlt im Compose-Eintrag des Gateways (in `compose.yml` enthalten) |
 
 **Testlauf nach jeder Änderung:** Oberfläche → *Test & Replay* → Fixture
 `01-test-stage-with-text` abspielen. Erwartet: eine Warninstanz, vier Ereignisse, alle vom

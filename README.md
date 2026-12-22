@@ -11,7 +11,7 @@ ausgesendet wird, entscheidet allein der Hessenbot. Es ist kein zertifizierter W
 Umsetzung des [Entwicklungsauftrags](MeshHessen_DAB_Warndecoder_Entwicklungsauftrag.md),
 Version 0.1.0.
 
-> **Stand:** Die Software ist vollständig implementiert und mit 214 automatisierten Tests
+> **Stand:** Die Software ist vollständig implementiert und mit über 230 automatisierten Tests
 > gegen synthetische, nach der Norm erzeugte Daten geprüft. **Sie hat noch kein reales
 > DAB-Signal gesehen** – es stand kein SDR zur Verfügung. Was am Gerät noch nachzuweisen
 > ist, steht in [docs/abnahme.md](docs/abnahme.md) und
@@ -111,4 +111,14 @@ entspricht. Begründung und Belege: [docs/phase0-machbarkeit.md](docs/phase0-mac
 ```sh
 python tools/fic_inspect.py aufnahme.fic        # Decoder-Trace: Ensemble, jedes FIG 0/15 mit Feldern
 python tools/make_fixtures.py                   # gemeinsame Fixtures neu erzeugen
+python tools/check_bot_ingest.py --url … --token … --gateway-id …   # Ingest eines Hessenbot prüfen
+node tools/ui_smoke.mjs http://127.0.0.1:8080 ./ui-smoke dev-admin  # Oberfläche im Browser durchklicken
 ```
+
+## Verbindung zum Hessenbot
+
+Das Gateway meldet per HTTP an den Bot; der Bot bietet die Ingest-API an. Der Bot kann auf
+demselben Gerät laufen (`bot.url = "http://host.docker.internal:<port>"`) oder auf einem
+anderen (`https://…` mit lokaler CA). Was der Bot dafür anbieten muss, steht im
+[Hessenbot-Auftrag](Hessenbot_DAB_Warnungsintegration_Entwicklungsauftrag.md), Abschnitt 3.4
+bis 3.6; die Einrichtung am Gateway in [docs/betrieb.md](docs/betrieb.md), Abschnitt 3.
