@@ -1,0 +1,720 @@
+"""HTTP API and static files of the diagnostic interface.
+
+Everything here reads state and the database; the only writers are settings
+(with audit), the outbox requeue and the test namespace. There is no endpoint
+that could make anything transmit, no shell, and no way for a viewer to make
+the gateway call arbitrary URLs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+import time
+import zipfile
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+
+from .. import __version__, store
+from ..config import EDITABLE, RECEPTION_AFFECTING, Settings
+from ..db import Database
+from ..fic import location
+from ..fic.location import LocationCodeError
+from ..runtime import Runtime
+from ..util import redact, rfc3339
+from .auth import COOKIE, CSRF_HEADER, CSRF_VALUE, Auth
+
+STATIC_DIR = Path(__file__).parent / "static"
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+)
+MAX_BODY = 64 * 1024
+
+
+def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: bool = False) -> FastAPI:
+    settings = runtime.settings
+    auth = Auth(settings)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if manage_runtime:
+            await runtime.start(loop_watchdog=loop_watchdog)
+        try:
+            yield
+        finally:
+            if manage_runtime:
+                await runtime.stop()
+
+    app = FastAPI(title="MeshHessen DAB+ Warning Gateway", docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=lifespan)  # fmt: skip
+    app.state.runtime = runtime
+    app.state.auth = auth
+
+    # ------------------------------------------------------------------ plumbing
+
+    @app.middleware("http")
+    async def security(request: Request, call_next):
+        if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+            if request.headers.get(CSRF_HEADER) != CSRF_VALUE:
+                return JSONResponse({"detail": "missing request header"}, status_code=403)
+            length = request.headers.get("content-length")
+            if length is not None and length.isdigit() and int(length) > MAX_BODY:
+                return JSONResponse({"detail": "request too large"}, status_code=413)
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def remote(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def need(request: Request, admin: bool = False) -> str:
+        role = auth.role(request.cookies.get(COOKIE))
+        if role is None:
+            raise HTTPException(401, "Anmeldung erforderlich")
+        if admin and role != "admin":
+            raise HTTPException(403, "nur für Administratoren")
+        return role
+
+    def namespace(ns: str) -> Database:
+        if ns == "live":
+            return runtime.db
+        if ns == "test":
+            if runtime.testbench.db is None:
+                raise HTTPException(404, "Test-Namespace ist leer")
+            return runtime.testbench.db
+        raise HTTPException(400, "ns muss live oder test sein")
+
+    async def body(request: Request) -> dict[str, Any]:
+        raw = await request.body()
+        if len(raw) > MAX_BODY:
+            raise HTTPException(413, "request too large")
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError as exc:
+            raise HTTPException(400, "JSON erwartet") from exc
+        if not isinstance(data, dict):
+            raise HTTPException(400, "JSON-Objekt erwartet")
+        return data
+
+    def rows(result) -> list[dict[str, Any]]:
+        return [dict(r) for r in result]
+
+    # ------------------------------------------------------------------ health, static
+
+    @app.get("/healthz")
+    async def healthz():
+        """Process *and* data flow. Used by the container health check; no details, no secrets."""
+        status = runtime.pipeline.status()
+        tick_age = runtime.pipeline.clock.monotonic() - runtime.pipeline.last_tick_mono
+        healthy = runtime.integrity == "ok" and tick_age < 15
+        payload = {
+            "status": "ok" if healthy else "unhealthy",
+            "core_loop_age_s": round(tick_age, 1),
+            "receiver_state": status["receiver_state"],
+            "asa_state": status["asa_state"],
+            "database": runtime.integrity == "ok",
+        }
+        return JSONResponse(payload, status_code=200 if healthy else 503)
+
+    @app.get("/")
+    async def index():
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/static/{name}")
+    async def static(name: str):
+        path = (STATIC_DIR / name).resolve()
+        if path.parent != STATIC_DIR.resolve() or not path.is_file():
+            raise HTTPException(404)
+        return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    # ------------------------------------------------------------------ session
+
+    @app.get("/api/ui/session")
+    async def session(request: Request):
+        return {
+            "role": auth.role(request.cookies.get(COOKIE)),
+            "logged_in": auth.session(request.cookies.get(COOKIE)) is not None,
+            "roles_available": auth.roles_available(),
+            "version": __version__,
+            "gateway_id": runtime.pipeline.gateway_id,
+            "timezone": settings.get("ui.timezone"),
+        }
+
+    @app.post("/api/ui/login")
+    async def login(request: Request):
+        data = await body(request)
+        who = remote(request)
+        wait = auth.locked(who)
+        if wait > 0:
+            raise HTTPException(429, f"zu viele Fehlversuche, bitte {int(wait) + 1} s warten")
+        role = str(data.get("role") or "")
+        created = auth.login(role, str(data.get("password") or ""), who)
+        if created is None:
+            runtime.audit("unknown", role or "-", "login_failed", {}, who)
+            await asyncio.sleep(0.5)
+            raise HTTPException(401, "Anmeldung fehlgeschlagen")
+        runtime.audit(role, role, "login", {}, who)
+        response = JSONResponse({"role": created.role})
+        response.set_cookie(
+            COOKIE, created.token, httponly=True, samesite="strict", secure=bool(settings.get("ui.secure_cookie")),
+            max_age=int(float(settings.get("ui.session_hours")) * 3600), path="/",
+        )  # fmt: skip
+        return response
+
+    @app.post("/api/ui/logout")
+    async def logout(request: Request):
+        auth.logout(request.cookies.get(COOKIE))
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(COOKIE, path="/")
+        return response
+
+    # ------------------------------------------------------------------ dashboard, live data
+
+    @app.get("/api/ui/status")
+    async def status(request: Request):
+        need(request)
+        return runtime.status()
+
+    @app.get("/api/ui/live")
+    async def live(request: Request):
+        """Server-sent events, one sample per second. Built from memory only."""
+        need(request)
+
+        async def stream():
+            last_ts = None
+            while True:
+                if await request.is_disconnected():
+                    break
+                sample = runtime.metrics.live[-1] if runtime.metrics.live else None
+                if sample is not None and sample["ts"] != last_ts:
+                    last_ts = sample["ts"]
+                    receiver = runtime.pipeline.status()
+                    event = {
+                        "sample": sample,
+                        "receiver_state": receiver["receiver_state"],
+                        "asa_state": receiver["asa_state"],
+                        "fib_crc_error_ratio": receiver["fib_crc_error_ratio"],
+                        "open_alerts": len(receiver["open_alerts"]),
+                        "outbox_pending": store.outbox_counts(runtime.db)[store.OUTBOX_PENDING],
+                    }
+                    yield f"data: {json.dumps(event)}\n\n"
+                await asyncio.sleep(0.5)
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+    @app.get("/api/ui/rf/series")
+    async def rf_series(request: Request, range: str = "15m", format: str = "json"):  # noqa: A002
+        need(request)
+        data = runtime.metrics.series(range)
+        if format == "csv":
+            buffer = io.StringIO()
+            fields = ["time_utc", "ts", "snr_db", "snr_min", "snr_max", "snr_median", "signal_dbfs",
+                      "freq_offset_hz", "gain_db", "fib_ok", "fib_crc_failed", "rf_locked", "ews_seen"]  # fmt: skip
+            writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+            writer.writeheader()
+            for point in data["points"]:
+                writer.writerow({"time_utc": rfc3339(datetime.fromtimestamp(point["ts"], timezone.utc)), **point})
+            return Response(
+                buffer.getvalue(), media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="rf-{range}.csv"'},
+            )  # fmt: skip
+        return data
+
+    @app.get("/api/ui/ensemble")
+    async def ensemble(request: Request):
+        need(request)
+        return {
+            "fic": runtime.pipeline.fic.ensemble.to_json(),
+            "journaline_services": [f"{s:04X}" for s in runtime.pipeline.fic.ensemble.journaline_services()],
+            "backend_services": runtime.adapter.services() if runtime.adapter else [],
+            "tii": (runtime.pipeline.backend or {}).get("tii"),
+            "note": "TII nennt empfangene Senderkennungen; das ist keine Standortbestimmung.",
+        }
+
+    # ------------------------------------------------------------------ warnings
+
+    @app.get("/api/ui/alerts")
+    async def alerts(
+        request: Request, ns: str = "live", q: str = "", phase: str = "", test: str = "", content: str = "",
+        relevance: str = "", scope: str = "", since: str = "", until: str = "", limit: int = 100, offset: int = 0,
+    ):  # fmt: skip
+        need(request)
+        db = namespace(ns)
+        where, params = ["1=1"], []
+        for column, value in (("i.phase", phase), ("i.test_status", test), ("i.content_status", content),
+                              ("i.relevance", relevance), ("i.scope", scope)):  # fmt: skip
+            if value:
+                where.append(f"{column} = ?")
+                params.append(value)
+        if since:
+            where.append("i.first_seen_at >= ?")
+            params.append(since)
+        if until:
+            where.append("i.first_seen_at <= ?")
+            params.append(until)
+        if q:
+            like = f"%{q[:200]}%"
+            where.append(
+                "(i.alert_id LIKE ? OR i.runtime LIKE ? OR EXISTS (SELECT 1 FROM alert_revisions r"
+                " WHERE r.alert_id = i.alert_id AND r.original_text LIKE ?))"
+            )
+            params += [like, like, like]
+        limit, offset = max(1, min(limit, 500)), max(0, offset)
+        sql = (
+            "SELECT i.*, (SELECT r.original_text FROM alert_revisions r WHERE r.alert_id = i.alert_id"
+            " ORDER BY r.revision DESC LIMIT 1) AS original_text,"
+            " (SELECT COUNT(*) FROM outbox o WHERE o.alert_id = i.alert_id AND o.state = 'pending') AS pending,"
+            " (SELECT COUNT(*) FROM outbox o WHERE o.alert_id = i.alert_id AND o.state = 'delivered') AS delivered,"
+            " (SELECT COUNT(*) FROM outbox o WHERE o.alert_id = i.alert_id AND o.state IN ('dead_letter','conflict'))"
+            " AS failed,"
+            " (SELECT j.state FROM processor_jobs j WHERE j.alert_id = i.alert_id ORDER BY j.revision DESC LIMIT 1)"
+            " AS processor_state"
+            f" FROM alert_instances i WHERE {' AND '.join(where)} ORDER BY i.first_seen_at DESC LIMIT ? OFFSET ?"
+        )
+        items = []
+        for row in db.query(sql, (*params, limit, offset)):
+            item = dict(row)
+            runtime_info = store.loads(item.pop("runtime"), {})
+            item["flags"] = store.loads(item["flags"], [])
+            item["service_label"] = runtime_info.get("service_label")
+            item["ensemble_label"] = runtime_info.get("ensemble_label")
+            item["location_codes"] = len(runtime_info.get("codes") or [])
+            item["area_scope"] = runtime_info.get("area_scope")
+            items.append(item)
+        total = db.scalar(f"SELECT COUNT(*) FROM alert_instances i WHERE {' AND '.join(where)}", tuple(params))
+        return {"ns": ns, "total": total, "items": items}
+
+    def alert_detail(db: Database, alert_id: str) -> dict[str, Any]:
+        instance = db.query_one("SELECT * FROM alert_instances WHERE alert_id = ?", (alert_id,))
+        if instance is None:
+            raise HTTPException(404, "Warninstanz nicht gefunden")
+        info = dict(instance)
+        info["flags"] = store.loads(info["flags"], [])
+        info["runtime"] = store.loads(info["runtime"], {})
+        revisions = []
+        for row in db.query("SELECT * FROM alert_revisions WHERE alert_id = ? ORDER BY revision", (alert_id,)):
+            item = dict(row)
+            item["envelope"] = store.loads(item["envelope"], {})
+            item["raw"] = store.loads(item["raw"], {})
+            revisions.append(item)
+        frames = []
+        for row in db.query("SELECT * FROM raw_frames WHERE alert_key = ? ORDER BY first_seen_at", (alert_id,)):
+            item = dict(row)
+            item["decoded"] = store.loads(item["decoded"], {})
+            frames.append(item)
+        outbox = rows(
+            db.query(
+                "SELECT seq, event_id, revision, event_type, state, attempts, created_at, delivered_at,"
+                " last_http_status, last_error, payload_sha256 FROM outbox WHERE alert_id = ? ORDER BY seq",
+                (alert_id,),
+            )
+        )
+        attempts = rows(
+            db.query(
+                "SELECT a.* FROM delivery_attempts a JOIN outbox o ON o.event_id = a.event_id"
+                " WHERE o.alert_id = ? ORDER BY a.id DESC LIMIT 200",
+                (alert_id,),
+            )
+        )
+        jobs = rows(db.query("SELECT * FROM processor_jobs WHERE alert_id = ? ORDER BY revision", (alert_id,)))
+        results = []
+        for row in db.query(
+            "SELECT r.* FROM processor_results r JOIN processor_jobs j ON j.job_id = r.job_id"
+            " WHERE j.alert_id = ? ORDER BY r.id",
+            (alert_id,),
+        ):
+            item = dict(row)
+            item["response"] = store.loads(item["response"])
+            item["errors"] = store.loads(item["errors"], [])
+            results.append(item)
+        return {
+            "instance": info,
+            "revisions": revisions,
+            "raw_frames": frames,
+            "artifacts": rows(db.query("SELECT * FROM raw_artifact_refs WHERE alert_id = ? ORDER BY id", (alert_id,))),
+            "outbox": outbox,
+            "delivery_attempts": attempts,
+            "processor_jobs": jobs,
+            "processor_results": results,
+            "decoder_events": rows(
+                db.query("SELECT at, kind, detail FROM decoder_events WHERE alert_id = ? ORDER BY id", (alert_id,))
+            ),
+        }
+
+    @app.get("/api/ui/alerts/{alert_id}")
+    async def alert(request: Request, alert_id: str, ns: str = "live"):
+        need(request)
+        detail = alert_detail(namespace(ns), alert_id)
+        detail["ns"] = ns
+        detail["reception"] = []
+        if ns == "live":
+            started = detail["instance"]["trigger_at"] or detail["instance"]["first_seen_at"]
+            try:
+                ts = int(datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp())
+                detail["reception"] = runtime.metrics.around(ts)
+            except ValueError:
+                pass
+        return detail
+
+    @app.get("/api/ui/events")
+    async def events(request: Request, ns: str = "live", kind: str = "", unassigned: int = 0, limit: int = 200):
+        need(request)
+        db = namespace(ns)
+        where, params = ["1=1"], []
+        if kind:
+            where.append("kind LIKE ?")
+            params.append(f"{kind[:60]}%")
+        if unassigned:
+            where.append("alert_id IS NULL")
+        items = rows(
+            db.query(
+                f"SELECT id, at, kind, alert_id, detail FROM decoder_events WHERE {' AND '.join(where)}"
+                " ORDER BY id DESC LIMIT ?",
+                (*params, max(1, min(limit, 1000))),
+            )
+        )
+        for item in items:
+            item["detail"] = store.loads(item["detail"], {})
+        frames = rows(
+            db.query("SELECT * FROM raw_frames WHERE alert_key = '' ORDER BY last_seen_at DESC LIMIT 100")
+        )
+        return {"ns": ns, "items": items, "unassigned_frames": frames}
+
+    # ------------------------------------------------------------------ delivery, processor
+
+    @app.get("/api/ui/outbox")
+    async def outbox(request: Request, ns: str = "live", state: str = "", limit: int = 200):
+        need(request)
+        db = namespace(ns)
+        where, params = "1=1", []
+        if state:
+            where, params = "state = ?", [state]
+        items = rows(
+            db.query(
+                "SELECT seq, event_id, alert_id, revision, event_type, state, attempts, created_at, delivered_at,"
+                f" last_http_status, last_error, LENGTH(payload) AS bytes FROM outbox WHERE {where}"
+                " ORDER BY seq DESC LIMIT ?",
+                (*params, max(1, min(limit, 1000))),
+            )
+        )
+        worker = runtime.outbox if ns == "live" else runtime.testbench.outbox
+        return {"ns": ns, "items": items, "worker": worker.status() if worker else None}
+
+    @app.post("/api/ui/outbox/{event_id}/requeue")
+    async def requeue(request: Request, event_id: str):
+        role = need(request, admin=True)
+        done = runtime.outbox.requeue(event_id)
+        runtime.audit(role, role, "outbox_requeue", {"event_id": event_id, "done": done}, remote(request))
+        if not done:
+            raise HTTPException(409, "Ereignis ist nicht im Zustand dead_letter/conflict")
+        return {"ok": True}
+
+    @app.get("/api/ui/processor")
+    async def processor(request: Request, ns: str = "live", limit: int = 100):
+        need(request)
+        db = namespace(ns)
+        jobs = rows(
+            db.query(
+                "SELECT j.*, (SELECT r.disposition FROM processor_results r WHERE r.job_id = j.job_id"
+                " ORDER BY r.id DESC LIMIT 1) AS disposition,"
+                " (SELECT r.summary FROM processor_results r WHERE r.job_id = j.job_id ORDER BY r.id DESC LIMIT 1)"
+                " AS summary,"
+                " (SELECT r.summary_utf8_bytes FROM processor_results r WHERE r.job_id = j.job_id"
+                " ORDER BY r.id DESC LIMIT 1) AS summary_utf8_bytes,"
+                " (SELECT r.status FROM processor_results r WHERE r.job_id = j.job_id ORDER BY r.id DESC LIMIT 1)"
+                " AS result_status"
+                " FROM processor_jobs j ORDER BY j.created_at DESC LIMIT ?",
+                (max(1, min(limit, 500)),),
+            )
+        )
+        worker = runtime.aux if ns == "live" else runtime.testbench.aux
+        return {"ns": ns, "jobs": jobs, "worker": worker.status() if worker else runtime.aux.status()}
+
+    @app.post("/api/ui/processor/test")
+    async def processor_test(request: Request):
+        role = need(request, admin=True)
+        data = await body(request)
+        text = str(data.get("text") or "")
+        if not text.strip() or len(text) > 4000:
+            raise HTTPException(400, "Text mit 1 bis 4000 Zeichen erwartet")
+        runtime.audit(role, role, "processor_test", {"chars": len(text)}, remote(request))
+        return await runtime.test_processor(text)
+
+    @app.post("/api/ui/bot/test")
+    async def bot_test(request: Request):
+        role = need(request, admin=True)
+        result = await runtime.test_bot_connection()
+        runtime.audit(role, role, "bot_connection_test", {"ok": result.get("ok")}, remote(request))
+        return result
+
+    # ------------------------------------------------------------------ settings, audit
+
+    @app.get("/api/ui/settings")
+    async def get_settings(request: Request):
+        role = need(request)
+        return {
+            "values": settings.editable_snapshot(),
+            "reception_affecting": sorted(RECEPTION_AFFECTING),
+            "editable": role == "admin",
+            "secrets": {
+                "bot_token": bool(Settings.bot_token()),
+                "admin_password": bool(Settings.admin_password()),
+                "viewer_password": bool(Settings.viewer_password()),
+            },
+            "fixed": {
+                "decoder.url": settings.get("decoder.url"),
+                "decoder.backend": settings.get("decoder.backend"),
+                "bot.allow_insecure_http": settings.get("bot.allow_insecure_http"),
+                "bot.local_http_hosts": ", ".join(settings.get("bot.local_http_hosts")),
+                "replay.target_url": settings.get("replay.target_url") or "(simulierter Bot im Gateway)",
+                "bot.max_request_bytes": settings.get("bot.max_request_bytes"),
+                "asa.confirmations": settings.get("asa.confirmations"),
+                "asa.content_hint_policy": settings.get("asa.content_hint_policy"),
+                "relevance.region_name": settings.get("relevance.region_name"),
+            },
+        }
+
+    @app.put("/api/ui/settings")
+    async def put_settings(request: Request):
+        role = need(request, admin=True)
+        data = await body(request)
+        changes = data.get("values")
+        if not isinstance(changes, dict) or not changes:
+            raise HTTPException(400, "values erwartet")
+        unknown = [k for k in changes if k not in EDITABLE]
+        if unknown:
+            raise HTTPException(400, f"nicht änderbar: {', '.join(unknown[:5])}")
+        result = runtime.update_settings(changes, role, role, remote(request))
+        return JSONResponse(result, status_code=200 if result["ok"] else 422)
+
+    @app.get("/api/ui/audit")
+    async def audit(request: Request, limit: int = 200):
+        need(request, admin=True)
+        items = rows(runtime.db.query("SELECT * FROM audit_events ORDER BY id DESC LIMIT ?", (max(1, min(limit, 1000)),)))
+        for item in items:
+            item["detail"] = store.loads(item["detail"], {})
+        return {"items": items}
+
+    @app.post("/api/ui/decoder/restart")
+    async def decoder_restart(request: Request):
+        role = need(request, admin=True)
+        if runtime.adapter is None:
+            raise HTTPException(409, "kein Decoder-Backend konfiguriert")
+        runtime.audit(role, role, "decoder_restart", {}, remote(request))
+        await runtime.adapter.restart_backend(f"operator ({role})")
+        return {"ok": True, "detail": "Neustart angefordert; der Empfang ist kurz unterbrochen"}
+
+    # ------------------------------------------------------------------ replay, simulation
+
+    @app.get("/api/ui/replay/fixtures")
+    async def fixtures(request: Request):
+        need(request)
+        return {"items": runtime.testbench.fixtures(), "status": runtime.testbench.status()}
+
+    @app.post("/api/ui/replay/start")
+    async def replay_start(request: Request):
+        role = need(request, admin=True)
+        data = await body(request)
+        speed = data.get("speed")
+        result = await runtime.testbench.start_replay(
+            str(data.get("fixture") or ""), float(speed) if isinstance(speed, (int, float)) else None
+        )
+        if not result["ok"]:
+            raise HTTPException(409, result["detail"])
+        runtime.audit(role, role, "replay_start", {"fixture": data.get("fixture")}, remote(request))
+        return result
+
+    @app.post("/api/ui/replay/stop")
+    async def replay_stop(request: Request):
+        need(request, admin=True)
+        await runtime.testbench.stop()
+        return runtime.testbench.status()
+
+    @app.post("/api/ui/replay/reset")
+    async def replay_reset(request: Request):
+        role = need(request, admin=True)
+        await runtime.testbench.reset()
+        runtime.audit(role, role, "test_namespace_reset", {}, remote(request))
+        return runtime.testbench.status()
+
+    @app.post("/api/ui/simulate")
+    async def simulate(request: Request):
+        role = need(request, admin=True)
+        data = await body(request)
+        codes = data.get("codes") or []
+        if not isinstance(codes, list) or len(codes) > 20 or not all(isinstance(c, str) for c in codes):
+            raise HTTPException(400, "codes: Liste von höchstens 20 Location Codes")
+        try:
+            stage, iid = int(data.get("stage", 7)), int(data.get("iid", 1))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, "stage und iid müssen Zahlen sein") from exc
+        result = await runtime.testbench.simulate(str(data.get("text") or ""), stage, codes, iid)
+        if not result["ok"]:
+            raise HTTPException(409, result["detail"])
+        runtime.audit(role, role, "simulation_start", {"stage": stage, "codes": len(codes)}, remote(request))
+        return result
+
+    @app.get("/api/ui/replay/bot")
+    async def replay_bot(request: Request):
+        need(request)
+        bot = runtime.testbench.bot
+        if bot is None:
+            return {"items": [], "conflicts": []}
+        return {"items": bot.event_rows(), "conflicts": [c["reason"] for c in bot.conflicts()]}
+
+    # ------------------------------------------------------------------ tools
+
+    @app.get("/api/ui/location")
+    async def location_tool(request: Request, code: str = "", lat: float | None = None, lon: float | None = None):
+        """Offline location code decoder (ETSI TS 104 089, annexes A and F)."""
+        need(request)
+        try:
+            if code:
+                text = code.strip()
+                if "-" in text or text.upper().startswith("DLI"):
+                    zone, digits = location.parse_presentation_code(text)
+                else:
+                    zone, digits = location.parse_code(text)
+            elif lat is not None and lon is not None:
+                zone, digits = location.encode(lat, lon)
+            else:
+                raise HTTPException(400, "code oder lat/lon angeben")
+            canonical = location.format_code(zone, digits)
+            return {
+                "code": canonical,
+                "zone": zone,
+                "digits": digits,
+                "presentation": location.presentation_code(zone, digits) if len(digits) == 6 else None,
+                "cells": [vars(c) for c in location.cells(zone, digits)],
+                "geometry": location.to_geometry([canonical]),
+                "relevance": runtime.pipeline.lifecycle.region.evaluate("coded", [canonical]),
+            }
+        except LocationCodeError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/ui/region")
+    async def region(request: Request):
+        need(request)
+        reg = runtime.pipeline.lifecycle.region
+        return {"name": reg.name, "geojson": reg.geojson}
+
+    # ------------------------------------------------------------------ artefacts, export
+
+    @app.get("/api/ui/artifacts/{artifact_id}")
+    async def artifact(request: Request, artifact_id: int, ns: str = "live"):
+        need(request)
+        db = namespace(ns)
+        row = db.query_one("SELECT * FROM raw_artifact_refs WHERE id = ? AND deleted_at IS NULL", (artifact_id,))
+        pipeline = runtime.pipeline if ns == "live" else runtime.testbench.pipeline
+        store_ = pipeline.artifacts if pipeline else None
+        if row is None or store_ is None:
+            raise HTTPException(404)
+        path = store_.path_of(row["rel_path"])
+        if path is None:
+            raise HTTPException(404)
+        media = {"audio": "audio/mpeg", "fic": "application/octet-stream"}.get(row["kind"], "application/octet-stream")
+        return FileResponse(path, media_type=media, filename=path.name)
+
+    def build_alert_bundle(db: Database, alert_id: str, artifacts_root: Path | None, anonymise: bool) -> bytes:
+        detail = alert_detail(db, alert_id)
+        text = json.dumps(detail, ensure_ascii=False, indent=2, default=str)
+        gateway_id = runtime.pipeline.gateway_id
+        if anonymise:
+            text = redact(text).replace(gateway_id, "gateway-redacted")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("alert.json", text)
+            archive.writestr(
+                "README.txt",
+                "Debug-Bundle einer Warninstanz des MeshHessen DAB+ Warning Gateway.\n"
+                f"Erstellt: {rfc3339(datetime.now(timezone.utc))}  Software: {__version__}\n"
+                "alert.json   Instanz, alle Revisionen (Envelopes), Roh-FIGs, Zustell- und Processor-Protokoll\n"
+                "artifacts/   FIC-Mitschnitt (*.fic, 32-Byte-FIBs, per Replay abspielbar) und Audio, soweit vorhanden\n"
+                "Die Empfangsqualitaet ist keine Aussage ueber die Echtheit des Inhalts.\n"
+                + ("Gateway-ID und Zugangsdaten wurden entfernt.\n" if anonymise else ""),
+            )
+            if artifacts_root is not None:
+                for ref in detail["artifacts"]:
+                    if ref["deleted_at"]:
+                        continue
+                    path = (artifacts_root / ref["rel_path"]).resolve()
+                    if path.is_file() and path.stat().st_size <= 64 * 1024 * 1024:
+                        archive.write(path, f"artifacts/{path.name}")
+        return buffer.getvalue()
+
+    @app.get("/api/ui/export/alert/{alert_id}")
+    async def export_alert(request: Request, alert_id: str, ns: str = "live", anonymise: int = 1):
+        need(request)
+        db = namespace(ns)
+        pipeline = runtime.pipeline if ns == "live" else runtime.testbench.pipeline
+        root = pipeline.artifacts.root if pipeline and pipeline.artifacts else None
+        data = await asyncio.to_thread(build_alert_bundle, db, alert_id, root, bool(anonymise))
+        return Response(
+            data, media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="alert-{alert_id[:8]}.zip"'},
+        )  # fmt: skip
+
+    def build_diagnostics(status_snapshot: dict[str, Any], series: dict[str, Any]) -> bytes:
+        buffer = io.BytesIO()
+        gateway_id = runtime.pipeline.gateway_id
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+
+            def add(name: str, obj: Any) -> None:
+                text = redact(json.dumps(obj, ensure_ascii=False, indent=2, default=str))
+                archive.writestr(name, text.replace(gateway_id, "gateway-redacted"))
+
+            status_snapshot["bot"]["url"] = "(entfernt)" if status_snapshot["bot"]["url"] else ""
+            add("status.json", status_snapshot)
+            add("settings.json", settings.editable_snapshot() | {"bot.url": "(entfernt)"})
+            add("ensemble.json", runtime.pipeline.fic.ensemble.to_json())
+            add("rf-24h.json", series)
+            add(
+                "decoder-events.json",
+                rows(runtime.db.query("SELECT at, kind, alert_id, detail FROM decoder_events ORDER BY id DESC LIMIT 2000")),
+            )
+            add(
+                "outbox.json",
+                rows(
+                    runtime.db.query(
+                        "SELECT seq, event_id, alert_id, revision, event_type, state, attempts, created_at,"
+                        " delivered_at, last_http_status, last_error FROM outbox ORDER BY seq DESC LIMIT 1000"
+                    )
+                ),
+            )
+            add(
+                "alerts.json",
+                rows(runtime.db.query("SELECT * FROM alert_instances ORDER BY first_seen_at DESC LIMIT 500")),
+            )
+            archive.writestr(
+                "README.txt",
+                f"Diagnose-Export, erstellt {rfc3339(datetime.now(timezone.utc))}, Software {__version__}.\n"
+                "Gateway-ID, Bot-Adresse und Zugangsdaten wurden entfernt.\n",
+            )
+        return buffer.getvalue()
+
+    @app.get("/api/ui/export/diagnostics")
+    async def export_diagnostics(request: Request):
+        need(request)
+        snapshot = runtime.status()
+        series = runtime.metrics.series("24h")
+        data = await asyncio.to_thread(build_diagnostics, snapshot, series)
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        return Response(
+            data, media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="dab-gateway-diagnose-{stamp}.zip"'},
+        )  # fmt: skip
+
+    return app

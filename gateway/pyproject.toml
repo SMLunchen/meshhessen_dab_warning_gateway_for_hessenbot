@@ -1,0 +1,24 @@
+[project]
+name = "dabgw"
+version = "0.1.0"
+description = "MeshHessen DAB+ Warning Gateway"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
+    "httpx>=0.27,<1",
+    "jsonschema>=4.23,<5",
+]
+
+[project.scripts]
+dabgw = "dabgw.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["dabgw*"]
+
+[tool.setuptools.package-data]
+dabgw = ["web/static/*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

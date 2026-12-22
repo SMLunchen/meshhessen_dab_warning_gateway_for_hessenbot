@@ -1,0 +1,48 @@
+# Abnahmekriterien D01–D17: Stand
+
+Stand: 22.12.2026, Softwareversion 0.1.0. Automatisierte Tests: `pytest` – 214 Tests, alle
+bestanden (Windows 11, Python 3.11). Auf x86_64 mit Docker wurden zusätzlich ausgeführt:
+Build aller drei Images (welle-cli aus dem gepinnten Commit), Start des Dev-Stacks mit
+Replay, Bot-Mock und Processor, sowie Start des gehärteten Produktions-Stacks ohne Stick
+(Gateway und Processor „healthy“, Anmeldung über Secret-Datei, Root-Dateisystem schreibgeschützt,
+Processor ohne Route nach außen, Supervisor wartet auf den Stick).
+
+**Legende:** ✅ automatisiert belegt · 🟡 teilweise belegt, Rest braucht Hardware · ⛔ offen
+(nur am Gerät bzw. mit realer Aussendung möglich)
+
+Kein Kriterium, das Empfang voraussetzt, ist als bestanden gewertet. Synthetische Tests
+ersetzen keinen Live-Nachweis.
+
+| ID | Kriterium | Stand | Beleg / was fehlt |
+|---|---|---|---|
+| D01 | Live-Empfang 5C: Ensemble und ASA-Dienst identifiziert | ⛔ | Kein SDR in der Entwicklung. Anzeige und Erkennung sind implementiert (`test_ensemble_model_from_fic`, `test_alert_end_to_end_through_the_welle_interface` mit simuliertem welle-cli). Am Gerät: Übersicht und RF-Analyse → „Ensemble und Dienste“. |
+| D02 | Normgerechtes ASA-Testsignal / FIC-Fixture | 🟡 | Fixture-Teil ✅: `tests/unit/test_fig015.py`, `test_complete_alert_lifecycle`, `test_test_stage_is_reported_as_test`, `test_alert_set_over_four_figs_is_assembled`, `test_heartbeat_alone_creates_no_warning`. Die Fixtures sind selbst nach der Norm erzeugt – ein **reales** ASA-Testsignal wurde nicht dekodiert. |
+| D03 | Mehrfach-FIG / Reboots / IId-Wiederverwendung | ✅ | `test_repeated_figs_do_not_create_revisions`, `test_incident_id_reuse_creates_new_instance`, `test_restart_during_alert_continues_the_instance`, `test_restart_after_long_gap_does_not_merge`, `test_new_trigger_without_end_supersedes_running_alert` |
+| D04 | Warntext fehlt / kommt später | ✅ | `test_text_missing_then_later`, `test_signal_without_any_text_stays_textless`, `test_programme_label_from_before_the_alert_is_not_warning_text`, `test_multi_label_text_is_assembled_in_order` |
+| D05 | Endphase, RF-Verlust, echte Entwarnung | 🟡 | Endphase und RF-Verlust ✅: `test_end_phase_is_not_an_all_clear`, `test_reception_loss_creates_no_event_and_keeps_alert_open`, `test_heartbeat_after_reception_gap_ends_with_inferred_end`, `test_fic_gap_is_reported_as_unknown_reception_and_recovers`. **Echte Entwarnung:** bewusst nicht automatisiert; `warning.all_clear` wird nie erzeugt (siehe offene-punkte.md Nr. 3). |
+| D06 | Parserfehler / CRC / falscher Dienst | ✅ | `test_fib_with_bad_crc_never_triggers`, `test_malformed_fig015_is_logged_and_ignored`, `test_single_unconfirmed_trigger_is_ignored`, `test_label_of_another_service_is_ignored`, `test_malformed_content_is_rejected[…]` |
+| D07 | Bot offline 24 h + Neustart | ✅ (simulierte Zeit) | `test_bot_offline_for_24_hours_then_everything_is_delivered_in_order`: 24 h in 30-s-Schritten mit Testuhr, danach neuer Worker auf derselben Datenbank. Reihenfolge je Warninstanz und `observed_at` bleiben erhalten. Ein Echtzeit-Lauf über 24 h steht aus. |
+| D08 | ACK verloren, doppelter POST | ✅ | `test_lost_acknowledgement_leads_to_one_stored_event`, `test_acknowledgement_for_another_event_is_not_accepted`, `test_response_codes_of_section_5_4` |
+| D09 | AUX deaktiviert / fehlerhaft / langsam | ✅ | `test_disabled_processor_creates_no_jobs`, `test_broken_processor_does_not_touch_the_original_flow[error500/timeout/garbage/refused]`, `test_slow_processor_does_not_delay_reception`, `test_shadow_mode_keeps_results_local` |
+| D10 | AUX ungültiger Hash / überlang / alte Revision | ✅ | `test_invalid_results_are_rejected_and_never_forwarded[…9 Fälle]`, `test_result_for_an_outdated_revision_is_only_archived` |
+| D11 | Ohne Internet / DNS / NTP | 🟡 | Software ✅: keine externen Ressourcen in der Oberfläche (`test_interface_loads_nothing_from_outside`), keine Laufzeitabhängigkeit auf Registry/DNS/NTP, Replay und simulierter Bot intern (`test_replay_runs_in_the_test_namespace_only`). Gesamtsystem mit Funk und abgeschaltetem Internet am Gerät: ⛔. |
+| D12 | Signal-/Stickverlust, USB-Hotplug | 🟡 | Logik ✅: `tests/unit/test_supervisor.py` (Neustart < 10 s nach neu eingestecktem Stick im simulierten sysfs, „Null device“ wird nicht akzeptiert), `test_stalled_decoder_is_restarted_a_limited_number_of_times`, `test_no_restart_loop_while_there_is_simply_no_signal`. Im Container ohne Stick geprüft: Supervisor wartet. Messung ≤ 120 s mit echtem Stick: ⛔. |
+| D13 | Dauerbetrieb 168 h auf Pi 4 | ⛔ | Nicht durchgeführt. Metriken für Speicher-/Thread-Trends werden erfasst (`sys_samples`). |
+| D14 | Performance ≤ 5 s bis Persistenz / erster Zustellversuch | 🟡 | Konstruktiv: Persistenz und Outbox-Eintrag in derselben Transaktion direkt nach der Bestätigung (zweites identisches Alert Set, in der Trigger-Phase typ. < 1 s); der Outbox-Worker wird sofort geweckt. `test_alert_end_to_end_through_the_welle_interface` prüft < 5 s von Trigger-Beginn bis zur gespeicherten ersten Revision samt Outbox-Eintrag (simulierter Decoder, x86_64). Messung auf dem Pi: ⛔. |
+| D15 | Offline-Diagnose | ✅ | Diagramme, Originale, API-/AUX-Status, CSV/JSON-Export, Debug-Bundle, Diagnose-ZIP: `test_replay_runs_in_the_test_namespace_only`, `test_secrets_never_appear_in_any_response_or_export`, `test_status_distinguishes_no_reception_from_no_alarm`. Die Oberfläche wurde **nicht in einem Browser gesichtet** (nur API, Syntaxprüfung, Auslieferung). |
+| D16 | Sicherheit | ✅ | Zugriff: `test_health_is_public_everything_else_needs_a_login`, `test_login_roles_and_lockout`, `test_state_changes_need_the_request_header`. Schema: `test_manipulated_envelopes_are_rejected[…27 Fälle]`. Isolation: `test_replay_runs_in_the_test_namespace_only`, `test_simulation_from_pasted_text_is_marked_as_simulation`. Secrets: `test_token_never_reaches_database_or_logs`, `test_secrets_never_appear_in_any_response_or_export`, `test_http_transport_does_not_follow_redirects`. Kein externer Penetrationstest. |
+| D17 | Reale Ende-zu-Ende-Warnung | ⛔ | Offen bis eine reale Aussendung beobachtet und gegen einen realen Hessenbot-Ingest übergeben wurde. **Nicht** durch synthetische Tests ersetzt. |
+
+## Hardwaremessungen (alle offen)
+
+CPU/RAM/Temperatur im Dauerbetrieb, Leistungsaufnahme, Empfindlichkeit und Signalstabilität,
+Verarbeitungszeit, Bootzeit, Gesamtsystem mit Funk und AUX ohne Internet.
+
+## Testlauf wiederholen
+
+```sh
+python -m venv .venv && .venv/bin/pip install -r gateway/requirements.txt -r requirements-dev.txt
+.venv/bin/python -m pytest                       # alle Tests, ohne SDR und ohne Netz
+python tools/make_fixtures.py                    # Fixtures neu erzeugen (müssen unverändert bleiben)
+docker compose build && docker compose -f compose.dev.yml up --build
+```

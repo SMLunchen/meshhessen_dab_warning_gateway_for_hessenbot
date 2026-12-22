@@ -1,0 +1,71 @@
+# Development and replay without SDR (linux/amd64 or arm64):
+#
+#   docker compose -f compose.dev.yml up --build
+#   -> http://127.0.0.1:8080  (admin / password: see DABGW_ADMIN_PASSWORD below)
+#   If a port is taken or reserved on your machine: DEV_UI_PORT=18080 DEV_BOT_PORT=18090 docker compose ...
+#
+# The gateway runs without a decoder backend; use "Test & Replay" in the web
+# interface. A bot mock implements the Hessenbot side of API v1 and stores what it
+# receives (http://127.0.0.1:8090). Nothing here can transmit anything.
+# The credentials in this file are development values - never use them in production.
+#
+# Developing the Hessenbot ingest? Point this stack at your own bot instead of the mock:
+#
+#   BOT_URL=http://host.docker.internal:8443 REPLAY_TARGET_URL=http://host.docker.internal:8443 \
+#   BOT_TOKEN=<token your bot expects> GATEWAY_ID=<gateway id bound to that token> \
+#   docker compose -f compose.dev.yml up --build
+#
+#   BOT_URL            live path: connection test, receiver status every 60 s
+#   REPLAY_TARGET_URL  fixtures played under "Test & Replay" are POSTed to your ingest
+#                      (always with mode = replay / simulation - never sendable)
+#   host.docker.internal = the machine running Docker; for a bot on another device use its
+#   address, e.g. http://192.168.1.50:8443. On Linux the bot must listen on 0.0.0.0 or the
+#   Docker bridge address - a service bound to 127.0.0.1 is not reachable from a container.
+
+name: dab-warning-gateway-dev
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    environment:
+      DABGW_CONFIG: /config/gateway.dev.toml
+      DABGW_DECODER_BACKEND: none
+      DABGW_GATEWAY_ID: ${GATEWAY_ID:-mh-dab-dev}
+      DABGW_BOT_URL: ${BOT_URL:-http://botmock:8090}
+      DABGW_REPLAY_TARGET_URL: ${REPLAY_TARGET_URL:-}
+      DABGW_BOT_TOKEN: ${BOT_TOKEN:-dev-token-not-for-production}
+      DABGW_ADMIN_PASSWORD: dev-admin
+      DABGW_VIEWER_PASSWORD: dev-viewer
+    volumes:
+      - devdata:/data
+      - ./config:/config:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${DEV_UI_PORT:-8080}:8080"
+    depends_on: [botmock, processor]
+
+  botmock:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    entrypoint: ["python", "-m", "dabgw.botmock.app"]
+    environment:
+      DABGW_BOTMOCK_TOKENS: dev-token-not-for-production=mh-dab-dev
+      DABGW_BOTMOCK_DB: /data/botmock.sqlite
+    volumes:
+      - botdata:/data
+    ports:
+      - "127.0.0.1:${DEV_BOT_PORT:-8090}:8090"
+    healthcheck:
+      disable: true
+
+  processor:
+    build:
+      context: ./processor-example
+
+volumes:
+  devdata:
+  botdata:

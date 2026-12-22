@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>DAB+ Warning Gateway</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <strong>MeshHessen DAB+ Warning Gateway</strong>
+    <span id="gateway-id" class="muted"></span>
+  </div>
+  <div class="top-right">
+    <div class="segmented" role="group" aria-label="Datenbestand">
+      <button type="button" id="ns-live" class="seg on" aria-pressed="true">Live</button>
+      <button type="button" id="ns-test" class="seg" aria-pressed="false">Test / Replay</button>
+    </div>
+    <span id="role" class="muted"></span>
+    <button type="button" id="logout" class="link" hidden>Abmelden</button>
+  </div>
+</header>
+<div id="test-banner" class="test-banner" hidden>
+  TESTDATEN &ndash; Replay oder Simulation. Keine echten Warnungen, keine Übergabe an den Live-Bot.
+</div>
+<nav id="nav" class="nav" aria-label="Bereiche" hidden>
+  <a href="#/dashboard">Übersicht</a>
+  <a href="#/rf">RF-Analyse</a>
+  <a href="#/alerts">Warnungen</a>
+  <a href="#/events">Rohereignisse</a>
+  <a href="#/delivery">Übergabe</a>
+  <a href="#/aux">AUX-Processor</a>
+  <a href="#/test">Test &amp; Replay</a>
+  <a href="#/tools">Standortcode</a>
+  <a href="#/settings">Einstellungen</a>
+</nav>
+<main id="view" class="view" tabindex="-1"></main>
+<div id="tooltip" class="tooltip" role="status" hidden></div>
+<footer class="foot muted">
+  Empfangsdiagnose. Kein zertifizierter Warnempfänger; Empfangsqualität ist keine Aussage über die Echtheit eines Inhalts.
+  <span id="version"></span>
+</footer>
+<script src="/static/chart.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

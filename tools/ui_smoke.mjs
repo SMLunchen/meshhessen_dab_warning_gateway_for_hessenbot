@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+// Smoke test of the web interface in a real browser (Chrome or Edge, headless).
+//
+//   node tools/ui_smoke.mjs <base-url> <output-dir> <admin-password> [browser-executable]
+//   node tools/ui_smoke.mjs http://127.0.0.1:8080 ./ui-smoke dev-admin
+//
+// Loads the page, logs in, clicks every tab like a user, starts a replay, opens a warning,
+// checks a narrow and a dark rendering, and writes screenshots plus report.json.
+// Exit code 1 when a script error occurred, a page shows an error, a tab did not switch,
+// content of two pages got mixed, or the page scrolls sideways.
+//
+// Needs Node 22+ (built-in WebSocket) and a Chromium based browser. No npm packages.
+// Run it against the dev stack (compose.dev.yml); it starts a replay in the test namespace.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+
+const [, , base, outDir, password, browserArg] = process.argv;
+if (!base || !outDir || !password) {
+  console.error("usage: node tools/ui_smoke.mjs <base-url> <output-dir> <admin-password> [browser-executable]");
+  process.exit(2);
+}
+const candidates = [
+  browserArg, process.env.BROWSER_PATH,
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+].filter(Boolean);
+const browserPath = candidates.find((p) => fs.existsSync(p));
+if (!browserPath) { console.error("no Chromium based browser found; pass its path as fourth argument"); process.exit(2); }
+const port = 9333;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+fs.mkdirSync(outDir, { recursive: true });
+const proc = spawn(browserPath, [
+  `--remote-debugging-port=${port}`, "--headless=new", "--disable-gpu", `--user-data-dir=${outDir}/profile`,
+  "--window-size=1400,1000", "--no-first-run", "--no-default-browser-check", "about:blank",
+], { stdio: "ignore" });
+
+async function targets() {
+  for (let i = 0; i < 60; i++) {
+    try { return await (await fetch(`http://127.0.0.1:${port}/json`)).json(); } catch { await sleep(250); }
+  }
+  throw new Error("browser did not open its debugging port");
+}
+
+const problems = [];
+let nextId = 1;
+const pending = new Map();
+const page = (await targets()).find((t) => t.type === "page");
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+ws.onmessage = (message) => {
+  const data = JSON.parse(message.data);
+  if (data.id && pending.has(data.id)) { pending.get(data.id)(data); pending.delete(data.id); return; }
+  if (data.method === "Runtime.exceptionThrown") {
+    const d = data.params.exceptionDetails;
+    problems.push(`EXCEPTION ${d.text} ${d.exception?.description || ""} @ ${d.url || ""}:${d.lineNumber}`);
+  }
+  if (data.method === "Runtime.consoleAPICalled" && data.params.type === "error") {
+    problems.push("CONSOLE " + data.params.args.map((a) => a.value || a.description).join(" "));
+  }
+  if (data.method === "Log.entryAdded" && data.params.entry.level === "error") {
+    problems.push(`LOG ${data.params.entry.text} ${data.params.entry.url || ""}`);
+  }
+};
+const send = (method, params = {}) => new Promise((resolve) => {
+  const id = nextId++;
+  pending.set(id, resolve);
+  ws.send(JSON.stringify({ id, method, params }));
+});
+const evaluate = async (expression) => {
+  const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || "evaluate failed");
+  return r.result.result.value;
+};
+const shot = async (name) => {
+  const r = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+  fs.writeFileSync(`${outDir}/${name}.png`, Buffer.from(r.result.data, "base64"));
+};
+const describe = () => evaluate(`JSON.stringify({
+  hash: location.hash,
+  navHidden: document.getElementById('nav').hidden,
+  active: [...document.querySelectorAll('#nav a.on')].map(a => a.textContent),
+  h1: [...document.querySelectorAll('#view h1')].map(e => e.textContent),
+  errors: [...document.querySelectorAll('#view .note.bad')].map(e => e.textContent),
+  cards: document.querySelectorAll('#view .card, #view .tile').length,
+  svgs: document.querySelectorAll('#view svg').length,
+  rows: document.querySelectorAll('#view tbody tr').length,
+  overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+})`).then(JSON.parse);
+
+await send("Page.enable"); await send("Runtime.enable"); await send("Log.enable");
+await send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+await send("Page.navigate", { url: base + "/" });
+await sleep(1500);
+const report = { login: await describe() };
+await shot("00-login");
+report.loginStatus = await evaluate(`fetch('/api/ui/login', {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'dabgw'},
+  body: JSON.stringify({role:'admin', password:${JSON.stringify(password)}})}).then(r => r.status)`);
+await send("Page.navigate", { url: base + "/" });
+await sleep(2000);
+
+const tabs = ["dashboard", "rf", "alerts", "events", "delivery", "aux", "test", "tools", "settings"];
+for (const [index, tab] of tabs.entries()) {
+  // A real click on the tab link, like a user.
+  await evaluate(`document.querySelector('#nav a[href="#/${tab}"]').click()`);
+  await sleep(tab === "rf" ? 2500 : 1800);
+  report[tab] = await describe();
+  await shot(`${String(index + 1).padStart(2, "0")}-${tab}`);
+}
+// Impatient user: click through all tabs without waiting. Exactly the last page must remain.
+for (const tab of tabs) await evaluate(`document.querySelector('#nav a[href="#/${tab}"]').click()`);
+await evaluate(`document.querySelector('#nav a[href="#/alerts"]').click()`);
+await sleep(3500);
+report.rapidClicks = await describe();
+
+// Test namespace with data: start a replay, look at the list and one alert in detail.
+await evaluate(`fetch('/api/ui/replay/start', {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'dabgw'},
+  body: JSON.stringify({fixture:'03-text-arrives-later-multi-label.jsonl', speed:0})}).then(r => r.status)`);
+await sleep(4000);
+await evaluate(`document.getElementById('ns-test').click()`);
+await evaluate(`document.querySelector('#nav a[href="#/alerts"]').click()`);
+await sleep(2000);
+report.testAlerts = await describe();
+report.testBanner = await evaluate(`!document.getElementById('test-banner').hidden`);
+await shot("10-test-alerts");
+await evaluate(`document.querySelector('#view tbody tr.clickable')?.click()`);
+await sleep(2500);
+report.alertDetail = await describe();
+await shot("11-alert-detail");
+await evaluate(`document.querySelector('#nav a[href="#/test"]').click()`);
+await sleep(2500);
+report.testPage = await describe();
+await shot("12-test-page");
+// Narrow viewport: does anything overflow horizontally?
+await send("Emulation.setDeviceMetricsOverride", { width: 420, height: 900, deviceScaleFactor: 1, mobile: true });
+await evaluate(`document.querySelector('#nav a[href="#/dashboard"]').click()`);
+await sleep(2000);
+report.mobileDashboard = await describe();
+await shot("13-mobile-dashboard");
+// Dark mode.
+await send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+await evaluate(`document.getElementById('ns-live').click()`);
+await evaluate(`document.querySelector('#nav a[href="#/rf"]').click()`);
+await sleep(2500);
+await shot("14-dark-rf");
+
+const failures = [...problems];
+if (report.loginStatus !== 200) failures.push(`login answered ${report.loginStatus}`);
+for (const tab of tabs) {
+  const r = report[tab];
+  if (r.hash !== `#/${tab}`) failures.push(`${tab}: hash is ${r.hash}`);
+  if (r.active.length !== 1) failures.push(`${tab}: ${r.active.length} active tabs`);
+  if (r.h1.length !== 1) failures.push(`${tab}: ${r.h1.length} headings (${r.h1.join(" | ")})`);
+  if (r.errors.length) failures.push(`${tab}: ${r.errors.join("; ")}`);
+  if (r.overflowX) failures.push(`${tab}: page scrolls sideways`);
+}
+for (const name of ["rapidClicks", "testAlerts", "alertDetail", "testPage", "mobileDashboard"]) {
+  const r = report[name];
+  if (r.h1.length !== 1) failures.push(`${name}: ${r.h1.length} headings (${r.h1.join(" | ")})`);
+  if (r.errors.length) failures.push(`${name}: ${r.errors.join("; ")}`);
+  if (r.overflowX) failures.push(`${name}: page scrolls sideways`);
+}
+if (!report.testBanner) failures.push("test namespace banner is not shown");
+if (!report.alertDetail.hash.startsWith("#/alerts/")) failures.push("clicking a warning did not open its detail page");
+if (report.rf.svgs < 4) failures.push(`RF page shows ${report.rf.svgs} charts`);
+report.problems = problems;
+report.failures = failures;
+fs.writeFileSync(`${outDir}/report.json`, JSON.stringify(report, null, 2));
+console.log(failures.length ? `FAILED\n - ${failures.join("\n - ")}` : `OK - ${tabs.length} tabs, screenshots in ${outDir}`);
+ws.close();
+proc.kill();
+process.exit(failures.length ? 1 : 0);

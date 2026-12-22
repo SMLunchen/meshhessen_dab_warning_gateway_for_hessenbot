@@ -1,0 +1,139 @@
+# MeshHessen DAB+ Warning Gateway - Raspberry Pi 4/5 (linux/arm64), also linux/amd64.
+#
+#   decoder    RTL-SDR + welle-cli. The only service with USB access.
+#   gateway    FIC/ASA decoding, state machine, SQLite, outbox, web interface.
+#   processor  optional AUX reference processor (profile "aux").
+#
+# Nothing here needs the internet at runtime: no registry, DNS or NTP lookups.
+# Build or load the images beforehand (docs/betrieb.md, "Offline-Installation").
+
+name: dab-warning-gateway
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+
+services:
+  decoder:
+    <<: *hardening
+    build:
+      context: ./decoder
+      args:
+        DEBIAN_IMAGE: ${DEBIAN_IMAGE:-debian:bookworm-slim}
+        WELLE_REPO: ${WELLE_REPO:-https://github.com/AlbrechtL/welle.io.git}
+        WELLE_COMMIT: ${WELLE_COMMIT:-13563f4c022ed515ef0587927ca7d89d77ab5ca2}
+        WELLE_SUBDIR: ${WELLE_SUBDIR:-.}
+        RTLSDR_REPO: ${RTLSDR_REPO:-}
+        RTLSDR_COMMIT: ${RTLSDR_COMMIT:-}
+    image: meshhessen/dab-decoder:${IMAGE_TAG:-0.1.0}
+    restart: unless-stopped
+    user: "10003:10003"
+    # The RTL-SDR is reached through libusb. The USB tree is bind-mounted instead of
+    # mapping one device node, so a re-plugged stick (new node) is found again. Access is
+    # limited to USB character devices (major 189); the container is not privileged.
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - control:/control:ro
+    device_cgroup_rules:
+      - "c 189:* rmw"
+    group_add:
+      - "${USB_GID:-46}" # group owning the stick on the host (udev rule, default plugdev)
+    environment:
+      DECODER_CHANNEL: ${DECODER_CHANNEL:-5C}
+      DECODER_GAIN: ${DECODER_GAIN:-auto}
+      DECODER_PPM: ${DECODER_PPM:-0}
+      DECODER_DEVICE: ${DECODER_DEVICE:-}
+      DECODER_EXTRA_ARGS: ${DECODER_EXTRA_ARGS:-}
+      DECODER_USB_IDS: ${DECODER_USB_IDS:-0bda:2838,0bda:2832}
+    tmpfs:
+      - /run/decoder:uid=10003,gid=10003,mode=0750
+      - /tmp
+    networks: [internal]
+    mem_limit: 512m
+    cpus: 2.0
+    stop_grace_period: 20s
+
+  gateway:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim-bookworm}
+    image: meshhessen/dab-gateway:${IMAGE_TAG:-0.1.0}
+    restart: unless-stopped
+    depends_on:
+      - decoder
+    environment:
+      DABGW_CONFIG: /config/gateway.toml
+      DABGW_DECODER_URL: http://decoder:7979
+      DABGW_BOT_TOKEN_FILE: /run/secrets/bot_token
+      DABGW_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+      DABGW_VIEWER_PASSWORD_FILE: /run/secrets/viewer_password
+    # Hessenbot on this same device: reachable as http://host.docker.internal:<port>.
+    # (127.0.0.1 inside the container is the container itself, not the Pi.)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    secrets:
+      - bot_token
+      - admin_password
+      - viewer_password
+    volumes:
+      - data:/data
+      - control:/control
+      - ./config:/config:ro
+      # Lets the gateway see whether the host clock is NTP-disciplined (time_quality).
+      - /run/systemd/timesync:/host/run/systemd/timesync:ro
+    tmpfs:
+      - /tmp
+    ports:
+      # Loopback by default. Set GATEWAY_UI_BIND to the LAN address of the Pi to reach
+      # the interface from the local network. Never forward this port to the internet.
+      - "${GATEWAY_UI_BIND:-127.0.0.1}:${GATEWAY_UI_PORT:-8080}:8080"
+    networks: [internal, lan]
+    mem_limit: 512m
+    cpus: 1.5
+    stop_grace_period: 30s
+
+  processor:
+    <<: *hardening
+    profiles: ["aux"]
+    build:
+      context: ./processor-example
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim-bookworm}
+    image: meshhessen/aux-processor-example:${IMAGE_TAG:-0.1.0}
+    restart: unless-stopped
+    user: "10002:10002"
+    environment:
+      PROCESSOR_METHOD: ${PROCESSOR_METHOD:-extractive_rules}
+    networks: [internal] # no route out: the processor can only answer the gateway
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+
+networks:
+  internal:
+    internal: true
+  lan: {}
+
+volumes:
+  data:
+  control:
+
+secrets:
+  bot_token:
+    file: ./secrets/bot_token
+  admin_password:
+    file: ./secrets/admin_password
+  viewer_password:
+    file: ./secrets/viewer_password

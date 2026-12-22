@@ -1,0 +1,6 @@
+# Runtime dependencies of the gateway. Compile to requirements.txt with hashes:
+#   pip-compile --generate-hashes --output-file gateway/requirements.txt gateway/requirements.in
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+httpx>=0.27,<1
+jsonschema>=4.23,<5

@@ -1,0 +1,105 @@
+# MeshHessen DAB+ Warning Gateway - reference configuration.
+# Copy to config/gateway.toml. Every value shown is the built-in default unless noted.
+# Settings marked [UI] can also be changed in the web interface (stored in the database,
+# with audit record); the web interface then wins over this file.
+# Secrets are NOT configured here: see ./secrets and docs/betrieb.md.
+
+[gateway]
+gateway_id = "mh-dab-01"          # [UI] stable id, bound to the bot token on the Hessenbot side
+data_dir = "/data"
+log_level = "INFO"
+
+[decoder]
+backend = "welle"                 # welle | none (replay and simulation only)
+url = "http://decoder:7979"
+control_file = "/control/decoder.json"
+channel = "5C"                    # [UI] 178.352 MHz, nationwide multiplex carrying ASA DE
+gain = "auto"                     # [UI] auto or index of a tuner gain step
+ppm = 0                           # [UI]
+device = ""                       # [UI] RTL-SDR serial or index
+service_sid = ""                  # [UI] SId (hex) of the ASA service; empty: found by label
+service_label = "ASA DE"          # [UI] label of the service to monitor continuously
+mux_poll_s = 1.0
+journaline = "auto"               # auto | off (needs a backend with /journaline.json)
+http_timeout_s = 5.0
+
+[asa]
+confirmations = 2                 # identical observations before an alert is opened (CRC-16 only!)
+incomplete_set_grace_s = 4.0      # then an incomplete alert set is reported as partial area
+pre_trigger_timeout_s = 20.0
+resume_window_s = 300.0           # longest gap after which an alert is still continued
+heartbeat_close_confirmations = 2
+oe_lapse_s = 15.0
+text_settle_s = 6.0
+dls_baseline_guard_s = 6.0
+text_post_end_s = 30.0            # Journaline may arrive after the End phase
+text_sources = ["dls", "journaline"]
+journaline_temporal_association = "unknown"   # set "complete" only after live verification
+content_hint_policy = "conflict_unknown"      # conflict_unknown | classify | annotate_only
+ews_absent_s = 10.0
+
+[bot]
+enabled = true                    # [UI]
+url = ""                          # [UI] other device: "https://hessenbot.lan:8443" (+ ca_file)
+                                  #      same device:  "http://host.docker.internal:8443"
+ca_file = ""                      # [UI] e.g. "/config/local-ca.pem" (local CA, no internet needed)
+allow_insecure_http = false       # only for a secured tunnel or an isolated network
+# Plain HTTP is accepted without that switch only where the traffic stays on this device:
+# 127.0.0.1 (gateway not in a container) and the names listed here, provided they resolve
+# to loopback/private addresses. host.docker.internal is pinned to the host in compose.yml.
+# Bot in a container on a shared Docker network: add its service name, e.g. "hessenbot".
+local_http_hosts = ["host.docker.internal"]
+connect_timeout_s = 3.0
+timeout_s = 10.0
+max_request_bytes = 262144
+retry_max_s = 60.0
+auth_retry_s = 60.0
+parallel_alerts = 4
+status_interval_s = 60.0          # [UI]
+
+[aux]
+mode = "disabled"                 # [UI] disabled | enabled_shadow | enabled
+url = "http://processor:8080/api/v1/process"   # [UI]
+timeout_s = 30.0                  # [UI] 1..120
+max_attempts = 3
+max_utf8_bytes = 200              # [UI] 160..200, the complete radio message
+reserved_utf8_bytes = 20          # [UI] kept free for what the bot adds
+language = "de-DE"
+require_complete_text = true
+forward_statuses = ["candidate", "no_summary", "over_budget"]
+
+[recording]
+fic_enabled = true                # [UI] FIC excerpt per alert (replayable)
+fic_pre_s = 20.0
+fic_post_s = 10.0
+fic_max_s = 900.0
+audio_enabled = true              # [UI] MP3 of the alert service per alert
+audio_pre_s = 10.0
+audio_post_s = 5.0
+audio_max_s = 900.0
+artifact_quota_mb = 512           # [UI] ring: oldest recordings go first
+
+[retention]
+alerts_days = 365                 # [UI]
+decoder_events_days = 90          # [UI]
+rf_detail_days = 7                # [UI]
+rf_rollup_days = 90               # [UI]
+delivery_log_days = 90            # [UI]
+min_free_mb = 256                 # [UI] below this, raw recordings are suspended
+
+[relevance]
+region_file = ""                  # GeoJSON of the region of interest; empty: bounding box of Hessen
+region_name = "Hessen"
+
+[ui]
+bind = "0.0.0.0"                  # inside the container; the published address is set in .env
+port = 8080
+timezone = "Europe/Berlin"        # [UI] display only; everything is stored in UTC
+session_hours = 12
+secure_cookie = false             # true when the interface is served through HTTPS
+anonymous_read = false            # true: read-only pages without login (trusted LAN only)
+
+[replay]
+fixtures_dir = ""                 # empty: contracts/fixtures/replay inside the image
+target_url = ""                   # empty: bot simulated inside the gateway
+speed = 0.0                       # 0 = as fast as possible, 1 = real time

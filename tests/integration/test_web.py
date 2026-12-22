@@ -1,0 +1,287 @@
+"""Web interface and runtime: access control, settings with audit, replay isolation, exports (D11, D15, D16)."""
+
+from __future__ import annotations
+
+import io
+import json
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from dabgw.config import Settings
+from dabgw.runtime import Runtime
+from dabgw.web.app import create_app
+
+ROOT = Path(__file__).resolve().parents[2]
+ADMIN, VIEWER, BOT_TOKEN = "admin-pass-123", "viewer-pass-456", "bot-token-do-not-leak"
+CSRF = {"X-Requested-With": "dabgw"}
+
+
+@pytest.fixture
+def app_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DABGW_ADMIN_PASSWORD", ADMIN)
+    monkeypatch.setenv("DABGW_VIEWER_PASSWORD", VIEWER)
+    monkeypatch.setenv("DABGW_BOT_TOKEN", BOT_TOKEN)
+    monkeypatch.setenv("DABGW_TIME_SYNCED", "1")
+    settings = Settings(
+        {
+            "gateway": {"data_dir": str(tmp_path), "gateway_id": "mh-dab-web"},
+            "decoder": {"backend": "none"},
+            "bot": {"url": "https://hessenbot.invalid:8443"},
+        }
+    )
+    runtime = Runtime(settings)
+    with TestClient(create_app(runtime)) as client:
+        yield client, runtime
+
+
+def login(client, role="admin", password=ADMIN):
+    return client.post("/api/ui/login", json={"role": role, "password": password}, headers=CSRF)
+
+
+def wait_for(predicate, timeout=20.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_health_is_public_everything_else_needs_a_login(app_client):
+    client, _ = app_client
+    health = client.get("/healthz")
+    assert health.status_code == 200 and health.json()["status"] == "ok"
+    assert set(health.json()) == {"status", "core_loop_age_s", "receiver_state", "asa_state", "database"}
+    for path in ("/api/ui/status", "/api/ui/alerts", "/api/ui/settings", "/api/ui/outbox", "/api/ui/audit",
+                 "/api/ui/export/diagnostics", "/api/ui/rf/series", "/api/ui/events", "/api/ui/replay/fixtures"):  # fmt: skip
+        assert client.get(path).status_code == 401, path
+    assert client.get("/").status_code == 200
+    assert client.get("/api/ui/session").json()["role"] is None
+
+
+def test_security_headers_and_static_files(app_client):
+    client, _ = app_client
+    page = client.get("/")
+    csp = page.headers["content-security-policy"]
+    assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp and "unsafe-inline" not in csp
+    assert page.headers["x-content-type-options"] == "nosniff"
+    for name in ("app.js", "app.css", "chart.js"):
+        assert client.get(f"/static/{name}").status_code == 200
+    assert client.get("/static/..%2f..%2fconfig.py").status_code == 404
+    assert client.get("/static/nope.js").status_code == 404
+
+
+def test_interface_loads_nothing_from_outside():
+    """Offline requirement: no CDN, external font, map tile or other remote reference."""
+    static = ROOT / "gateway" / "dabgw" / "web" / "static"
+    for path in static.iterdir():
+        text = path.read_text(encoding="utf-8")
+        for needle in ("http://", "https://", "//cdn", "@import", "url("):
+            hits = [line for line in text.splitlines() if needle in line and "www.w3.org/2000/svg" not in line]
+            assert not hits, f"{path.name}: {hits[:2]}"
+
+
+def test_login_roles_and_lockout(app_client):
+    client, runtime = app_client
+    assert login(client, password="wrong").status_code == 401
+    assert login(client, role="root").status_code == 401
+    assert login(client, role="viewer", password=VIEWER).status_code == 200
+    assert client.get("/api/ui/status").status_code == 200
+    assert client.get("/api/ui/audit").status_code == 403
+    assert client.put("/api/ui/settings", json={"values": {"aux.mode": "enabled"}}, headers=CSRF).status_code == 403
+    assert client.post("/api/ui/replay/start", json={"fixture": "x"}, headers=CSRF).status_code == 403
+    assert client.post("/api/ui/simulate", json={"text": "x"}, headers=CSRF).status_code == 403
+    assert client.post("/api/ui/decoder/restart", json={}, headers=CSRF).status_code == 403
+    client.post("/api/ui/logout", json={}, headers=CSRF)
+    assert client.get("/api/ui/status").status_code == 401
+    for _ in range(5):
+        login(client, password="wrong")
+    assert login(client, password=ADMIN).status_code == 429  # locked even with the right password
+    actions = [r["action"] for r in runtime.db.query("SELECT action FROM audit_events")]
+    assert actions.count("login_failed") >= 5 and "login" in actions
+
+
+def test_state_changes_need_the_request_header(app_client):
+    client, _ = app_client
+    assert client.post("/api/ui/login", json={"role": "admin", "password": ADMIN}).status_code == 403
+    login(client)
+    assert client.put("/api/ui/settings", json={"values": {"aux.mode": "enabled"}}).status_code == 403
+
+
+def test_settings_are_validated_persisted_and_audited(app_client, tmp_path):
+    client, runtime = app_client
+    login(client)
+    bad = client.put(
+        "/api/ui/settings",
+        json={"values": {"decoder.channel": "99Z", "aux.max_utf8_bytes": 500, "bot.url": "ftp://x"}},
+        headers=CSRF,
+    )
+    assert bad.status_code == 422 and set(bad.json()["errors"]) == {"decoder.channel", "aux.max_utf8_bytes", "bot.url"}
+    assert runtime.settings.get("decoder.channel") == "5C"  # nothing applied when anything is invalid
+    assert client.put("/api/ui/settings", json={"values": {"gateway.data_dir": "/"}}, headers=CSRF).status_code == 400
+    assert client.put("/api/ui/settings", json={"values": {"bot.allow_insecure_http": True}}, headers=CSRF).status_code == 400
+
+    ok = client.put(
+        "/api/ui/settings",
+        json={"values": {"aux.mode": "enabled_shadow", "retention.alerts_days": 400, "ui.timezone": "UTC"}},
+        headers=CSRF,
+    )
+    assert ok.status_code == 200 and sorted(ok.json()["changed"]) == ["aux.mode", "retention.alerts_days", "ui.timezone"]
+    assert runtime.settings.get("aux.mode") == "enabled_shadow"
+    audit = client.get("/api/ui/audit").json()["items"]
+    change = next(a for a in audit if a["action"] == "settings_changed")
+    assert change["detail"]["aux.mode"] == {"old": "disabled", "new": "enabled_shadow"} and change["role"] == "admin"
+    # Survives a restart: stored in the database, applied on top of the file.
+    again = Settings({"gateway": {"data_dir": str(tmp_path)}, "decoder": {"backend": "none"}})
+    from dabgw import store
+
+    for key, value in store.load_overrides(runtime.db).items():
+        again.set_override(key, value)
+    assert again.get("retention.alerts_days") == 400
+
+
+def test_insecure_bot_url_is_refused_unless_explicitly_allowed(app_client):
+    client, runtime = app_client
+    login(client)
+    client.put("/api/ui/settings", json={"values": {"bot.url": "http://192.168.1.20:8080"}}, headers=CSRF)
+    status = client.get("/api/ui/status").json()
+    assert "unverschlüsseltes HTTP" in status["bot"]["problem"]
+    assert runtime._live_transport()[0] is None  # noqa: SLF001
+    client.put("/api/ui/settings", json={"values": {"bot.url": "http://127.0.0.1:8090"}}, headers=CSRF)
+    assert client.get("/api/ui/status").json()["bot"]["problem"] is None  # loopback is allowed
+
+
+def test_secrets_never_appear_in_any_response_or_export(app_client):
+    client, runtime = app_client
+    login(client)
+    runtime.audit("admin", "admin", "note", {"text": f"token={BOT_TOKEN}"})
+    collected = []
+    for path in ("/api/ui/status", "/api/ui/settings", "/api/ui/session", "/api/ui/outbox", "/api/ui/audit",
+                 "/api/ui/events", "/api/ui/processor"):  # fmt: skip
+        response = client.get(path)
+        assert response.status_code == 200, path
+        collected.append(response.text)
+    export = client.get("/api/ui/export/diagnostics")
+    assert export.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(export.content)) as archive:
+        names = archive.namelist()
+        assert {"status.json", "settings.json", "README.txt", "decoder-events.json"} <= set(names)
+        for name in names:
+            collected.append(archive.read(name).decode("utf-8"))
+    blob = "\n".join(collected)
+    for secret in (BOT_TOKEN, ADMIN, VIEWER):
+        assert secret not in blob
+    export_text = "\n".join(collected[-len(names):])
+    assert "mh-dab-web" not in export_text and "hessenbot.invalid" not in export_text  # anonymised
+    settings = client.get("/api/ui/settings").json()
+    assert settings["secrets"] == {"bot_token": True, "admin_password": True, "viewer_password": True}
+
+
+def test_replay_runs_in_the_test_namespace_only(app_client):
+    """D11/D15/D16: replay without SDR, internet or bot; strictly separated from live data."""
+    client, runtime = app_client
+    login(client)
+    fixtures = client.get("/api/ui/replay/fixtures").json()["items"]
+    names = [f["name"] for f in fixtures]
+    assert "01-test-stage-with-text.jsonl" in names and all(f.get("synthetic") for f in fixtures)
+    assert client.post("/api/ui/replay/start", json={"fixture": "../../etc/passwd"}, headers=CSRF).status_code == 409
+
+    started = client.post("/api/ui/replay/start", json={"fixture": "03-text-arrives-later-multi-label.jsonl", "speed": 0},
+                          headers=CSRF)  # fmt: skip
+    assert started.status_code == 200
+    assert wait_for(lambda: client.get("/api/ui/replay/fixtures").json()["status"]["state"] == "finished")
+    assert wait_for(lambda: client.get("/api/ui/replay/fixtures").json()["status"]["outbox"]["pending"] == 0)
+
+    test_alerts = client.get("/api/ui/alerts?ns=test").json()
+    assert test_alerts["total"] == 1 and test_alerts["items"][0]["mode"] == "replay"
+    assert client.get("/api/ui/alerts?ns=live").json()["total"] == 0  # nothing leaked into live data
+    assert runtime.db.scalar("SELECT COUNT(*) FROM outbox") == 0
+
+    alert_id = test_alerts["items"][0]["alert_id"]
+    detail = client.get(f"/api/ui/alerts/{alert_id}?ns=test").json()
+    assert [r["event_type"] for r in detail["revisions"]][0] == "warning.observed"
+    assert all(r["envelope"]["mode"] == "replay" for r in detail["revisions"])
+    assert detail["revisions"][-1]["envelope"]["warning"]["content_status"] == "complete"
+    assert len(detail["revisions"][0]["envelope"]["warning"]["area"]["location_codes"]) == 17  # annex C example
+    assert detail["raw_frames"] and detail["artifacts"][0]["kind"] == "fic"
+    assert all(o["state"] == "delivered" for o in detail["outbox"])
+
+    received = client.get("/api/ui/replay/bot").json()["items"]
+    assert {e["mode"] for e in received} == {"replay"} and len(received) == len(detail["outbox"])
+    assert client.get(f"/api/ui/alerts/{alert_id}?ns=live").status_code == 404
+
+    # Same fixture again: identical identifiers and content (deterministic replay).
+    client.post("/api/ui/replay/start", json={"fixture": "03-text-arrives-later-multi-label.jsonl", "speed": 0}, headers=CSRF)
+    assert wait_for(lambda: client.get("/api/ui/replay/fixtures").json()["status"]["state"] == "finished")
+    again = client.get(f"/api/ui/alerts/{alert_id}?ns=test").json()
+    assert [r["envelope"] for r in again["revisions"]] == [r["envelope"] for r in detail["revisions"]]
+
+    # Debug bundle: complete, replayable, anonymised.
+    bundle = client.get(f"/api/ui/export/alert/{alert_id}?ns=test")
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        exported = archive.read("alert.json").decode("utf-8")
+        assert "mh-dab-web" not in exported and "gateway-redacted" in exported
+        assert any(n.startswith("artifacts/") and n.endswith(".fic") for n in archive.namelist())
+        assert len(json.loads(exported)["revisions"]) == len(detail["revisions"])
+
+    client.post("/api/ui/replay/reset", json={}, headers=CSRF)
+    assert client.get("/api/ui/alerts?ns=test").status_code == 404
+
+
+def test_simulation_from_pasted_text_is_marked_as_simulation(app_client):
+    client, runtime = app_client
+    login(client)
+    text = "Simulierte Meldung für die Entwicklung. Bitte nicht weitergeben."
+    assert client.post("/api/ui/simulate", json={"text": text, "stage": 0, "codes": ["nonsense"]}, headers=CSRF).status_code == 409
+    assert client.post("/api/ui/simulate", json={"text": text, "stage": 9}, headers=CSRF).status_code == 409
+    ok = client.post("/api/ui/simulate", json={"text": text, "stage": 0, "codes": ["Z1:92C"]}, headers=CSRF)
+    assert ok.status_code == 200
+    assert wait_for(lambda: client.get("/api/ui/replay/fixtures").json()["status"]["state"] == "finished")
+    alerts = client.get("/api/ui/alerts?ns=test").json()["items"]
+    assert len(alerts) == 1 and alerts[0]["mode"] == "simulation"
+    detail = client.get(f"/api/ui/alerts/{alerts[0]['alert_id']}?ns=test").json()
+    last = detail["revisions"][-1]["envelope"]
+    assert last["mode"] == "simulation" and last["warning"]["original_text"] == text
+    assert last["source"]["channel"] is None  # nothing about a real channel is claimed
+    assert client.get("/api/ui/alerts?ns=live").json()["total"] == 0
+    assert runtime.db.scalar("SELECT COUNT(*) FROM alert_instances") == 0
+
+
+def test_location_tool_and_region(app_client):
+    client, _ = app_client
+    login(client, role="viewer", password=VIEWER)
+    by_code = client.get("/api/ui/location?code=Z10:B736BB").json()
+    assert by_code["presentation"] == "2366-7443-8484" and by_code["relevance"] == "outside"
+    assert client.get("/api/ui/location?code=2366-7443-8484").json()["code"] == "Z10:B736BB"
+    frankfurt = client.get("/api/ui/location?lat=50.11&lon=8.68").json()
+    assert frankfurt["zone"] == 1 and frankfurt["relevance"] == "intersects"
+    assert client.get("/api/ui/location?code=Z99:1").status_code == 422
+    assert client.get("/api/ui/region").json()["name"] == "Hessen"
+
+
+def test_status_distinguishes_no_reception_from_no_alarm(app_client):
+    client, _ = app_client
+    login(client)
+    status = client.get("/api/ui/status").json()
+    assert status["receiver"]["asa_state"] == "unknown"  # no decoder: never "no alarm"
+    assert status["receiver"]["receiver_state"] in ("starting", "no_signal")
+    assert status["bot"]["token_set"] is True and status["database"]["integrity"] == "ok"
+    codes = {a["code"] for a in status["alarms"]}
+    assert "no_admin" not in codes
+    series = client.get("/api/ui/rf/series?range=15m").json()
+    assert series["range"] == "15m" and "points" in series
+    csv_export = client.get("/api/ui/rf/series?range=15m&format=csv")
+    assert csv_export.status_code == 200 and csv_export.text.startswith("time_utc,ts,snr_db")
+
+
+def test_processor_test_goes_to_the_configured_processor_only(app_client):
+    client, _ = app_client
+    login(client)
+    result = client.post("/api/ui/processor/test", json={"text": "Gefahr in Musterstadt."}, headers=CSRF).json()
+    assert result["ok"] is False and "request" in result  # no processor is running in this test
+    assert result["request"]["alert"]["mode"] == "simulation"
+    assert client.post("/api/ui/processor/test", json={"text": ""}, headers=CSRF).status_code == 400

@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+/secrets/*
+!/secrets/README.md
+/config/gateway.toml
+/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
