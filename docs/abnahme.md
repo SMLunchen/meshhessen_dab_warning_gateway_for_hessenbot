@@ -1,6 +1,6 @@
 # Abnahmekriterien D01–D17: Stand
 
-Stand: 22.12.2026, Softwareversion 0.1.0. Automatisierte Tests: `pytest` – 269 Tests, alle
+Stand: 22.12.2026, Softwareversion 0.1.0. Automatisierte Tests: `pytest` – 270 Tests, alle
 bestanden (Windows 11, Python 3.11); dazu der Browser-Durchlauf `tools/ui_smoke.mjs`. Auf x86_64 mit Docker wurden zusätzlich ausgeführt:
 Build aller drei Images (welle-cli aus dem gepinnten Commit), Start des Dev-Stacks mit
 Replay, Bot-Mock und Processor, sowie Start des gehärteten Produktions-Stacks ohne Stick

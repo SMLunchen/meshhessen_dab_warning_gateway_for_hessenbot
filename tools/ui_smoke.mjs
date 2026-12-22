@@ -164,6 +164,21 @@ await evaluate(`document.querySelector('#nav a[href="#/test"]').click()`);
 await sleep(2500);
 report.testPage = await describe();
 await shot("12-test-page");
+// The nationwide ASA function test: hidden by default, listed under "Test", never under "Live".
+await evaluate(`fetch('/api/ui/simulate', {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'dabgw'},
+  body: JSON.stringify({text:'', stage:0, iid:15, codes:['Z1:894090','Z1:894091','Z1:894094','Z1:894095']})}).then(r => r.status)`);
+await sleep(5000);
+await evaluate(`document.querySelector('#nav a[href="#/alerts"]').click()`);
+await sleep(2500);
+const functionTestRows = () => evaluate(`[...document.querySelectorAll('#view tbody tr')].filter(tr => tr.textContent.includes('ASA-Funktionstest')).length`);
+report.functionTest = { default: await functionTestRows(), hiddenNote: await evaluate(`document.querySelector('#view').textContent.includes('ausgeblendet')`) };
+for (const category of ["test", "live", "function_test", "all"]) {
+  await evaluate(`document.getElementById('filter-category').value = ${JSON.stringify(category)}`);
+  await clickAt("#view form button[type=submit]", 0.5, 0.5);
+  await sleep(1800);
+  report.functionTest[category] = await functionTestRows();
+}
+await shot("12b-function-test-filter");
 // Narrow viewport: does anything overflow horizontally?
 await send("Emulation.setDeviceMetricsOverride", { width: 420, height: 900, deviceScaleFactor: 1, mobile: true });
 await evaluate(`document.querySelector('#nav a[href="#/dashboard"]').click()`);
@@ -209,6 +224,10 @@ for (const name of ["placeSearch", "rapidClicks", "testAlerts", "alertDetail", "
   if (r.errors.length) failures.push(`${name}: ${r.errors.join("; ")}`);
   if (r.overflowX) failures.push(`${name}: page scrolls sideways`);
 }
+const ft = report.functionTest;
+if (ft.default !== 0 || !ft.hiddenNote) failures.push(`function test is not hidden by default (${ft.default} rows, note ${ft.hiddenNote})`);
+if (ft.test !== 1 || ft.function_test !== 1 || ft.all !== 1) failures.push(`function test missing under test/function_test/all: ${JSON.stringify(ft)}`);
+if (ft.live !== 0) failures.push(`function test is listed under "Live-Signalisierung" (${ft.live} rows)`);
 if (!report.testBanner) failures.push("test namespace banner is not shown");
 if (!report.alertDetail.hash.startsWith("#/alerts/")) failures.push("clicking a warning did not open its detail page");
 if (report.rf.svgs < 4) failures.push(`RF page shows ${report.rf.svgs} charts`);

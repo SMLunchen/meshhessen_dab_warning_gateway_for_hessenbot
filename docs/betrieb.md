@@ -180,8 +180,9 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
 - **ASA-Funktionstest:** Auf 5C läuft ein bundesweiter Funktionstest: alle fünf Minuten ein
   Testalarm von 30 Sekunden für den Test-Standort `1253-3513-3668` (Eiffelturm, Paris). Das
   Gateway empfängt ihn wie jede Meldung, kennzeichnet ihn als Funktionstest und übergibt ihn
-  an den Bot. Damit er nicht stört: In der Warnliste ist er ausgeblendet (Häkchen
-  „ASA-Funktionstest einblenden“), von seinen Aufzeichnungen bleiben nur die letzten drei
+  an den Bot. Damit er nicht stört: In der Warnliste ist er ausgeblendet (Filter
+  „Test / Live“: Voreinstellung „ohne ASA-Funktionstest“; unter „Test“ und „nur
+  ASA-Funktionstest“ erscheint er, unter „Live-Signalisierung“ nicht), von seinen Aufzeichnungen bleiben nur die letzten drei
   (`recording.function_test_keep`), und seine Einträge werden nach sieben Tagen gelöscht,
   auch wenn sie nie zugestellt wurden (`retention.function_test_days`). Die Kachel
   „ASA-Funktionstest“ in der Übersicht ist ein bequemes Lebenszeichen: Liegt der letzte

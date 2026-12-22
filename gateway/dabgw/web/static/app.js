@@ -421,9 +421,16 @@ async function pageRf(view) {
 
 function alertBadges(a) {
   const out = [];
-  out.push(h("span", { class: "badge" + (a.test_status !== "actual" ? " test" : " strong"), text: TEST_LABEL[a.test_status] || a.test_status }));
+  if ((a.flags || []).includes("function_test")) {
+    // Signalled like a real alert, but it is the public function test: say that first.
+    out.push(h("span", { class: "badge test", text: FLAG_LABEL.function_test, title: FUNCTION_TEST_TEXT }));
+    if (a.test_status === "actual") out.push(h("span", { class: "badge", text: "als echt signalisiert", title: "Gesendet mit einer echten Alarmstufe, nicht mit der Test-Stufe 7" }));
+    else out.push(h("span", { class: "badge", text: TEST_LABEL[a.test_status] || a.test_status }));
+  } else {
+    out.push(h("span", { class: "badge" + (a.test_status !== "actual" ? " test" : " strong"), text: TEST_LABEL[a.test_status] || a.test_status }));
+  }
   if (a.mode && a.mode !== "live") out.push(h("span", { class: "badge test", text: a.mode }));
-  for (const flag of a.flags || []) out.push(h("span", { class: "badge" + (flag === "function_test" ? " test" : ""), text: FLAG_LABEL[flag] || flag.replace(/_/g, " ") }));
+  for (const flag of a.flags || []) if (flag !== "function_test") out.push(h("span", { class: "badge", text: FLAG_LABEL[flag] || flag.replace(/_/g, " ") }));
   return h("span", { class: "row" }, out);
 }
 
@@ -431,11 +438,14 @@ async function pageAlerts(view) {
   const f = {
     q: h("input", { type: "search", placeholder: "Volltext, ID, Dienst" }),
     phase: h("select", {}, h("option", { value: "", text: "alle" }), Object.keys(PHASE_LABEL).map((k) => h("option", { value: k, text: PHASE_LABEL[k] }))),
-    test: h("select", {}, h("option", { value: "", text: "alle" }), Object.keys(TEST_LABEL).map((k) => h("option", { value: k, text: TEST_LABEL[k] }))),
+    // The function test is signalled as real but is a test: it is filtered as one.
+    test: h("select", { id: "filter-category", title: FUNCTION_TEST_TEXT }, [
+      ["default", "ohne ASA-Funktionstest"], ["all", "alle"], ["live", "Live-Signalisierung"],
+      ["test", "Test (auch ASA-Funktionstest)"], ["function_test", "nur ASA-Funktionstest"], ["unknown", "unbekannt"],
+    ].map(([value, text]) => h("option", { value, text }))),
     content: h("select", {}, h("option", { value: "", text: "alle" }), Object.keys(CONTENT_LABEL).map((k) => h("option", { value: k, text: CONTENT_LABEL[k] }))),
     relevance: h("select", {}, h("option", { value: "", text: "alle" }), Object.keys(RELEVANCE_LABEL).map((k) => h("option", { value: k, text: RELEVANCE_LABEL[k] }))),
     since: h("input", { type: "date" }), until: h("input", { type: "date" }),
-    tests: h("input", { type: "checkbox", id: "show-function-tests", onchange: () => load() }),
   };
   const result = h("div");
   const label = (text, control) => h("label", {}, text, control);
@@ -443,15 +453,14 @@ async function pageAlerts(view) {
     h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); load(); } },
       label("Suche", f.q), label("Phase", f.phase), label("Test / Live", f.test), label("Inhalt", f.content),
       label("Gebiet", f.relevance), label("von", f.since), label("bis", f.until),
-      h("button", { type: "submit", class: "primary", text: "Filtern" }),
-      h("label", { class: "check", title: FUNCTION_TEST_TEXT }, f.tests, "ASA-Funktionstest einblenden")), result);
+      h("button", { type: "submit", class: "primary", text: "Filtern" })), result);
 
   async function load() {
     const params = new URLSearchParams({ ns: state.ns });
-    for (const key of ["q", "phase", "test", "content", "relevance"]) if (f[key].value) params.set(key, f[key].value);
+    for (const key of ["q", "phase", "content", "relevance"]) if (f[key].value) params.set(key, f[key].value);
+    params.set("category", f.test.value);
     if (f.since.value) params.set("since", f.since.value);
     if (f.until.value) params.set("until", f.until.value + "T23:59:59Z");
-    params.set("function_test", f.tests.checked ? "all" : "hide");
     result.classList.add("held");
     try {
       const data = await api(`/api/ui/alerts?${params}`);
@@ -459,7 +468,7 @@ async function pageAlerts(view) {
       setChildren(result,
         h("p", { class: "muted" }, `${data.total} Warninstanz(en)`,
           data.function_tests_hidden ? ` · ${data.function_tests_hidden} ${data.function_tests_hidden === 1 ? "Meldung" : "Meldungen"} des ASA-Funktionstests ausgeblendet ` : "",
-          data.function_tests_hidden ? h("button", { type: "button", class: "link", text: "einblenden", onclick: () => { f.tests.checked = true; load(); } }) : null),
+          data.function_tests_hidden ? h("button", { type: "button", class: "link", text: "einblenden", onclick: () => { f.test.value = "all"; load(); } }) : null),
         data.function_tests_hidden && !data.total ? h("p", { class: "note", text: FUNCTION_TEST_TEXT }) : null,
         table([
         { title: "Zeit", render: (a) => fmtTime(a.first_seen_at) },

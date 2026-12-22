@@ -393,8 +393,42 @@ def test_function_test_alerts_can_be_kept_out_of_the_list(app_client):
     only = client.get("/api/ui/alerts?ns=test&function_test=only").json()
     assert only["total"] == 1
     assert client.get("/api/ui/alerts?ns=test&function_test=maybe").status_code == 400
+
+    # "Test or live" as an operator means it: the function test is signalled as real, but it is a test.
+    def listed(category):
+        data = client.get(f"/api/ui/alerts?ns=test&category={category}").json()
+        return data["total"], data["function_tests_hidden"]
+
+    assert listed("default") == (0, 1)
+    assert listed("live") == (0, 1)  # not under "live", although signalled with a real stage
+    assert listed("test") == (1, 0)
+    assert listed("function_test") == (1, 0)
+    assert listed("unknown") == (0, 1)
+    assert listed("all") == (1, 0)
+    assert client.get("/api/ui/alerts?ns=test&test=actual").json()["total"] == 1  # the signalled status as it is
+    assert client.get("/api/ui/alerts?ns=test&category=whatever").status_code == 400
     summary = client.get("/api/ui/status").json()["function_test"]  # the live receiver has seen none
     assert summary == {"last_at": None, "total": 0, "last_24h": 0}
+
+
+def test_categories_keep_real_and_stage_7_alerts_apart_from_the_function_test(app_client):
+    client, _ = app_client
+    login(client)
+
+    def simulate(stage, codes):
+        assert client.post("/api/ui/simulate", json={"text": "", "stage": stage, "codes": codes}, headers=CSRF).status_code == 200
+        assert wait_for(lambda: client.get("/api/ui/replay/fixtures").json()["status"]["state"] == "finished")
+
+    def stages(category):
+        items = client.get(f"/api/ui/alerts?ns=test&category={category}").json()["items"]
+        return sorted((i["stage_raw"], "function_test" in i["flags"]) for i in items)
+
+    simulate(0, ["Z1:87BDAB"])  # a real alert for Frankfurt
+    assert stages("default") == [(0, False)] and stages("live") == [(0, False)] and stages("test") == []
+    client.post("/api/ui/replay/reset", json={}, headers=CSRF)
+    simulate(7, ["Z1:87BDAB"])  # a signalled test (stage 7)
+    assert stages("test") == [(7, False)] and stages("live") == [] and stages("default") == [(7, False)]
+    assert stages("function_test") == []
 
 
 def test_rejected_events_can_be_set_aside_but_are_never_deleted(app_client):

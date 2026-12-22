@@ -294,13 +294,29 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
     async def alerts(
         request: Request, ns: str = "live", q: str = "", phase: str = "", test: str = "", content: str = "",
         relevance: str = "", scope: str = "", since: str = "", until: str = "", limit: int = 100, offset: int = 0,
-        function_test: str = "all",
+        function_test: str = "all", category: str = "",
     ):  # fmt: skip
-        """``function_test``: all | hide | only - the nationwide ASA function test repeats every five minutes."""
+        """List of warning instances.
+
+        ``category`` is what an operator means by "test or live". The nationwide ASA function
+        test is signalled as a real alert, yet it is a test: it counts as test here.
+
+        ``default``        everything but the function test
+        ``live``           signalled as real, without the function test
+        ``test``           signalled as test (stage 7), or the function test
+        ``function_test``  the function test only
+        ``unknown``        test status unknown
+        ``all`` or empty   no restriction
+
+        ``test`` filters on the signalled status as it is (``actual`` includes the function
+        test); ``function_test`` (all | hide | only) can be combined with it.
+        """
         need(request)
         db = namespace(ns)
         if function_test not in ("all", "hide", "only"):
             raise HTTPException(400, "function_test: all, hide oder only")
+        if category not in ("", "all", "default", "live", "test", "function_test", "unknown"):
+            raise HTTPException(400, "category: default, live, test, function_test, unknown oder all")
         where, params = ["1=1"], []
         for column, value in (("i.phase", phase), ("i.test_status", test), ("i.content_status", content),
                               ("i.relevance", relevance), ("i.scope", scope)):  # fmt: skip
@@ -327,6 +343,17 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         if function_test != "all":
             where.append("i.flags LIKE ?" if function_test == "only" else "i.flags NOT LIKE ?")
             params.append(store.FUNCTION_TEST_LIKE)
+        category_sql = {
+            "default": "i.flags NOT LIKE ?",
+            "live": "(i.test_status = 'actual' AND i.flags NOT LIKE ?)",
+            "test": "(i.test_status = 'test' OR i.flags LIKE ?)",
+            "function_test": "i.flags LIKE ?",
+            "unknown": "(i.test_status = 'unknown' AND i.flags NOT LIKE ?)",
+        }.get(category)
+        if category_sql:
+            where.append(category_sql)
+            params.append(store.FUNCTION_TEST_LIKE)
+        hides_function_tests = function_test == "hide" or category in ("default", "live", "unknown")
         limit, offset = max(1, min(limit, 500)), max(0, offset)
         sql = (
             "SELECT i.*, (SELECT r.original_text FROM alert_revisions r WHERE r.alert_id = i.alert_id"
@@ -354,7 +381,7 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         total = db.scalar(f"SELECT COUNT(*) FROM alert_instances i WHERE {' AND '.join(where)}", tuple(params))
         return {"ns": ns, "total": total, "items": items, "region_name": runtime.pipeline.lifecycle.region.name,
                 "function_tests": int(function_tests or 0),
-                "function_tests_hidden": int(function_tests or 0) if function_test == "hide" else 0}
+                "function_tests_hidden": int(function_tests or 0) if hides_function_tests else 0}
 
     def describe(codes: list[str], relevance: str | None) -> dict[str, Any] | None:
         """Plain-language reading aid for a list of location codes (never part of an event)."""
