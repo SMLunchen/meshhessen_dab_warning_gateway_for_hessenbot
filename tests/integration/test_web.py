@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
 import io
 import json
 import time
 import zipfile
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -76,13 +79,33 @@ def test_security_headers_and_static_files(app_client):
 
 
 def test_interface_loads_nothing_from_outside():
-    """Offline requirement: no CDN, external font, map tile or other remote reference."""
+    """Offline requirement: no CDN, external font or other remote reference in the page.
+
+    Map tiles are no exception: the browser asks the gateway (/map/tiles/...), never the
+    tile server. The policy sent with every page enforces this in the browser as well.
+    """
     static = ROOT / "gateway" / "dabgw" / "web" / "static"
+    vendored = {"leaflet.js", "leaflet.css", "leaflet.LICENSE.txt"}  # unchanged third-party files
     for path in static.iterdir():
         text = path.read_text(encoding="utf-8")
+        if path.name in vendored:
+            # Links in comments and in the attribution text are no requests. What must not
+            # occur is anything the browser would fetch from elsewhere.
+            assert "@import" not in text and "//cdn" not in text, path.name
+            # Only relative images and the fragment reference of an old Internet Explorer rule.
+            assert all(m.startswith(("images/", "#")) for m in re.findall(r"url\(([^)]*)\)", text)), path.name
+            continue
         for needle in ("http://", "https://", "//cdn", "@import", "url("):
             hits = [line for line in text.splitlines() if needle in line and "www.w3.org/2000/svg" not in line]
             assert not hits, f"{path.name}: {hits[:2]}"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    assert not re.search(r'(src|href)="(https?:)?//', html)
+
+
+def test_page_policy_keeps_the_browser_on_the_gateway(app_client):
+    client, _runtime = app_client
+    csp = client.get("/").headers["content-security-policy"]
+    assert "img-src 'self' data:;" in csp and "connect-src 'self'" in csp and "http" not in csp
 
 
 def test_login_roles_and_lockout(app_client):
@@ -261,6 +284,127 @@ def test_location_tool_and_region(app_client):
     assert frankfurt["zone"] == 1 and frankfurt["relevance"] == "intersects"
     assert client.get("/api/ui/location?code=Z99:1").status_code == 422
     assert client.get("/api/ui/region").json()["name"] == "Hessen"
+
+
+def test_one_search_field_takes_place_coordinates_or_code(app_client):
+    """The operator types what he knows; location codes are translated in both directions."""
+    client, _ = app_client
+    login(client, role="viewer", password=VIEWER)
+    place = client.get("/api/ui/location", params={"q": "kassel"}).json()
+    assert place["kind"] == "place" and place["place"]["name"] == "Kassel" and place["place"]["state"] == "Hessen"
+    assert place["relevance"] == "intersects" and place["code"].startswith("Z1:") and len(place["digits"]) == 6
+    several = client.get("/api/ui/location", params={"q": "Frankfurt"}).json()
+    assert several["place"]["name"] == "Frankfurt am Main"
+    assert "Frankfurt (Oder)" in [p["name"] for p in several["alternatives"]]
+
+    for text in ("50.11, 8.68", "50,11 8,68", "50.11;8.68", "50.11° N 8.68° O"):
+        point = client.get("/api/ui/location", params={"q": text}).json()
+        assert point["kind"] == "coordinates" and point["point"] == {"lat": 50.11, "lon": 8.68}, text
+        assert point["area"]["label"] == "Raum Frankfurt am Main (Hessen)", text
+
+    for text in ("Z10:B736BB", "z10:b736bb", " Z 10 : B736BB ", "2366-7443-8484", "236674438484"):
+        code = client.get("/api/ui/location", params={"q": text}).json()
+        assert code["kind"] == "code" and code["code"] == "Z10:B736BB", text
+        assert code["area"]["label"] == "Raum London (Vereinigtes Königreich)" and code["relevance"] == "outside"
+        assert code["area"]["region_distance_km"] > 400
+
+    assert client.get("/api/ui/location", params={"q": "qqzzqq"}).status_code == 404
+    assert client.get("/api/ui/location", params={"q": "99.0, 8.0"}).status_code == 422
+    assert client.get("/api/ui/location").status_code == 400
+
+
+def test_map_data_comes_from_the_gateway_only(app_client):
+    client, runtime = app_client
+    for path in ("/api/ui/map", "/map/basemap.json", "/map/tiles/light/8/134/86", "/api/ui/places?s=50&w=8&n=51&e=9"):
+        assert client.get(path).status_code == 401, path
+    login(client, role="viewer", password=VIEWER)
+
+    config = client.get("/api/ui/map").json()
+    assert config["tiles"] is True and config["region"]["name"] == "Hessen" and config["region"]["precision"] == "outline"
+    basemap = client.get("/map/basemap.json")
+    assert basemap.status_code == 200 and len(basemap.json()["states"]) == 16
+    assert "max-age" in basemap.headers["cache-control"]
+    places = client.get("/api/ui/places?s=50.0&w=8.5&n=50.2&e=8.8").json()["items"]
+    assert places[0]["name"] == "Frankfurt am Main"
+    assert client.get("/api/ui/places?s=51&w=8&n=50&e=9").status_code == 400
+
+    requested = []
+    image = b"\x89PNG\r\n\x1a\n" + b"\x00" * 4000
+
+    def tile_server(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, content=image if "/8/134/86" in str(request.url) else b"\x89PNG\r\n\x1a\n" + b"\x00" * 90)
+
+    runtime.tiles._httpx_transport = httpx.MockTransport(tile_server)
+    tile = client.get("/map/tiles/light/8/134/86")
+    assert tile.status_code == 200 and tile.content == image and tile.headers["content-type"] == "image/png"
+    assert client.get("/map/tiles/light/8/134/86").content == image and len(requested) == 1  # second one from disk
+    assert requested == ["https://tile.meshhessenclient.de/osm/8/134/86.png"]
+    assert client.get("/map/tiles/light/13/4148/2817").status_code == 204  # flat tile: outlines instead
+    assert client.get("/map/tiles/light/3/99/0").status_code == 204 and len(requested) == 2
+    assert client.get("/map/tiles/light/x/1/1").status_code == 422
+
+
+def test_tile_address_is_a_validated_setting(app_client):
+    client, _ = app_client
+    login(client)
+
+    def put(value):
+        return client.put("/api/ui/settings", json={"values": {"ui.map_tile_url": value}}, headers=CSRF)
+
+    for bad in ("ftp://tiles/{z}/{x}/{y}.png", "https://tiles.example/{z}/{x}.png", "https://tiles.example/{z}/{x}/{y}/{q}",
+                "https://tiles.example/{z}/{x}/{y}.png\nX-Evil: 1", "javascript:alert(1)//{z}{x}{y}"):  # fmt: skip
+        assert put(bad).status_code == 422, bad
+    assert put("https://tiles.example/osm/{z}/{x}/{y}.png").status_code == 200
+    assert client.get("/api/ui/map").json()["tiles"] is True
+    assert put("").status_code == 200  # the light address is the switch: outlines only
+    assert client.get("/api/ui/map").json()["tiles"] is False
+    assert client.get("/map/tiles/dark/8/134/86").status_code == 204  # and nothing is fetched
+
+
+def test_warnings_carry_a_plain_language_area(app_client):
+    client, _ = app_client
+    login(client)
+    paris = ["Z1:894090", "Z1:894091", "Z1:894094", "Z1:894095"]
+    assert client.post("/api/ui/simulate", json={"text": "", "stage": 0, "codes": paris}, headers=CSRF).status_code == 200
+    assert wait_for(lambda: client.get("/api/ui/replay/fixtures").json()["status"]["state"] == "finished")
+    listing = client.get("/api/ui/alerts?ns=test").json()
+    assert listing["region_name"] == "Hessen"
+    item = listing["items"][0]
+    assert item["area"]["label"] == "Raum Paris (Frankreich)" and item["relevance"] == "outside"
+    detail = client.get(f"/api/ui/alerts/{item['alert_id']}?ns=test").json()
+    assert detail["instance"]["area"]["cells"] == 4
+    # A reading aid of the interface: the event for the bot is unchanged and carries no place name.
+    area = detail["revisions"][0]["envelope"]["warning"]["area"]
+    assert area["location_codes"] == paris and area["description"] is None and "label" not in area
+
+
+def test_rejected_events_can_be_set_aside_but_are_never_deleted(app_client):
+    client, runtime = app_client
+    login(client)
+    with runtime.db.write() as conn:
+        for n in range(3):
+            conn.execute(
+                "INSERT INTO outbox (event_id, alert_id, revision, event_type, payload, payload_sha256, state, attempts,"
+                " created_at, last_error) VALUES (?, ?, 1, 'warning.observed', '{}', 'x', 'dead_letter', 0, ?, 'local schema')",
+                (f"00000000-0000-4000-8000-00000000000{n}", f"10000000-0000-4000-8000-00000000000{n}", "2026-12-22T17:15:01.000Z"),
+            )
+    assert any(a["code"] == "dead_letter" for a in client.get("/api/ui/status").json()["alarms"])
+    one = client.post("/api/ui/outbox/set-aside", json={"event_id": "00000000-0000-4000-8000-000000000000"}, headers=CSRF)
+    assert one.status_code == 200 and one.json()["changed"] == 1
+    assert client.post("/api/ui/outbox/set-aside", json={"event_id": "00000000-0000-4000-8000-000000000000"},
+                       headers=CSRF).status_code == 409  # fmt: skip
+    rest = client.post("/api/ui/outbox/set-aside", json={}, headers=CSRF)
+    assert rest.json()["changed"] == 2
+    worker = client.get("/api/ui/outbox").json()["worker"]
+    assert worker["dead_letter"] == 0 and worker["set_aside"] == 3
+    assert runtime.db.scalar("SELECT COUNT(*) FROM outbox") == 3  # still there
+    assert not any(a["code"] == "dead_letter" for a in client.get("/api/ui/status").json()["alarms"])
+    assert runtime.db.scalar("SELECT COUNT(*) FROM audit_events WHERE action = 'outbox_set_aside'") == 3
+
+    client.post("/api/ui/logout", json={}, headers=CSRF)
+    login(client, role="viewer", password=VIEWER)
+    assert client.post("/api/ui/outbox/set-aside", json={}, headers=CSRF).status_code == 403
 
 
 def test_status_distinguishes_no_reception_from_no_alarm(app_client):

@@ -42,14 +42,23 @@ console.log("LOADED " + Object.keys(sandbox.DabCharts || {}).join(","));
 """
 
 
-def page_scripts() -> list[Path]:
+VENDORED = {"leaflet.js"}  # third-party, unchanged; needs a real DOM and is checked in the browser run
+
+
+def all_scripts() -> list[Path]:
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     return [STATIC / name for name in re.findall(r'<script src="/static/([^"]+)">', html)]
 
 
+def page_scripts() -> list[Path]:
+    """Our own scripts, in page order."""
+    return [s for s in all_scripts() if s.name not in VENDORED]
+
+
 def test_page_references_existing_scripts_in_dependency_order():
-    scripts = page_scripts()
-    assert [s.name for s in scripts] == ["chart.js", "app.js"] and all(s.is_file() for s in scripts)
+    scripts = all_scripts()
+    assert [s.name for s in scripts] == ["leaflet.js", "chart.js", "map.js", "app.js"]
+    assert all(s.is_file() for s in scripts)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -58,11 +67,11 @@ def test_scripts_load_together_in_one_global_scope():
         ["node", "-e", RUNNER, *map(str, page_scripts())], capture_output=True, text=True, timeout=60
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.startswith("LOADED lineChart,lockStrip,areaMap")
+    assert result.stdout.startswith("LOADED lineChart,lockStrip,fmtNumber")
 
 
 def test_scripts_do_not_leak_names_into_the_global_scope():
-    """Everything is wrapped in a function; only window.DabCharts is exported."""
+    """Everything is wrapped in a function; only window.DabCharts and window.DabMap are exported."""
     for script in page_scripts():
         code = script.read_text(encoding="utf-8")
         body = re.sub(r"/\*.*?\*/", "", code, flags=re.S).strip()

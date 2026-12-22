@@ -14,15 +14,15 @@ geographic decision.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from .fic.location import LocationCodeError, cells, parse_code
 
-# Conservative bounding box of the state of Hessen (WGS84). It is larger than the
-# state itself, so it can produce "intersects" for areas just outside the border,
-# never "outside" for an area inside. Replace it with an official boundary
-# (relevance.region_file) for an exact answer.
-DEFAULT_REGION = {
+# Fallback when the bundled outline is missing: a bounding box of the state of Hessen
+# (WGS84). It is larger than the state itself, so it can produce "intersects" for areas
+# just outside the border, never "outside" for an area inside.
+FALLBACK_REGION = {
     "type": "Feature",
     "properties": {"name": "Hessen (Umschliessendes Rechteck, konservativ)", "precision": "bbox"},
     "geometry": {
@@ -30,6 +30,19 @@ DEFAULT_REGION = {
         "coordinates": [[[7.77, 49.39], [10.24, 49.39], [10.24, 51.66], [7.77, 51.66], [7.77, 49.39]]],
     },
 }
+BUNDLED_REGION = Path(__file__).resolve().parent / "geodata" / "hessen.geojson"
+
+
+def _default_region() -> dict:
+    """Outline of Hessen (Natural Earth 1:10m). It is generalised, so its
+    ``tolerance_km`` widens every cell: a cell next to the border counts as touching."""
+    try:
+        return json.loads(BUNDLED_REGION.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return FALLBACK_REGION
+
+
+DEFAULT_REGION = _default_region()
 
 Ring = list[tuple[float, float]]
 
@@ -87,6 +100,12 @@ class Region:
         self.rings = _rings(self.geojson)
         if not self.rings:
             raise ValueError("region of interest has no polygon")
+        properties = self.geojson.get("properties") if isinstance(self.geojson.get("properties"), dict) else {}
+        try:
+            self.tolerance_km = max(0.0, min(50.0, float(properties.get("tolerance_km", 0.0))))
+        except (TypeError, ValueError):
+            self.tolerance_km = 0.0
+        self.precision = str(properties.get("precision") or "outline")
 
     @classmethod
     def load(cls, path: str, name: str) -> "Region":
@@ -104,8 +123,11 @@ class Region:
             try:
                 zone, digits = parse_code(code)
                 for cell in cells(zone, digits):
+                    # Widen the cell by the uncertainty of the outline: rather "touches" than "outside".
+                    dy = self.tolerance_km / 110.574
+                    dx = self.tolerance_km / (111.32 * max(0.05, math.cos(math.radians((cell.lat_s + cell.lat_n) / 2))))
                     if any(
-                        _rect_intersects_ring(cell.lon_w, cell.lat_s, cell.lon_e, cell.lat_n, ring)
+                        _rect_intersects_ring(cell.lon_w - dx, cell.lat_s - dy, cell.lon_e + dx, cell.lat_n + dy, ring)
                         for ring in self.rings
                     ):
                         return "intersects"

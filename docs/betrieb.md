@@ -167,6 +167,21 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
   Messwerte für Pi 4/5 fehlen noch (siehe [abnahme.md](abnahme.md), D13).
 - **Aufbewahrung:** Warnungen 365 Tage, Decoder-Ereignisse 90 Tage, RF-Detail 7 Tage,
   RF-Minutenwerte 90 Tage, Aufzeichnungen nach Kontingent (512 MB). Alles einstellbar.
+- **Karte und Ortsangaben:** Warngebiete werden im Klartext angezeigt („Raum Kassel
+  (Hessen)“); die Übersetzung der Standortcodes läuft offline aus einer mitgelieferten
+  Ortsliste. Den Kartenhintergrund holt das **Gateway** vom Kachel-Server
+  (`ui.map_tile_url`, in den Einstellungen änderbar; Voreinstellung
+  `https://tile.meshhessenclient.de/osm/{z}/{x}/{y}.png`) und hält ihn unter `/data/tiles`
+  vor (höchstens 200 MB, 30 Tage). Der Browser spricht nur mit dem Gateway. Ohne Internet,
+  außerhalb der Abdeckung des Kachel-Servers (er liefert nur Deutschland) oder mit leerer
+  Adresse zeigt die Karte die mitgelieferten Umrisse mit Ortsnamen. Verlangt der
+  Kachel-Server einen Zugangs-Token, `TILE_TOKEN` in `.env` setzen; er wird als Kopfzeile
+  `X-MH-Client` mitgeschickt.
+- **Abgelehnte Ereignisse:** Was der Bot endgültig ablehnt oder was lokal ungültig ist,
+  bleibt unter „Übergabe“ stehen und löst einen Hinweis in der Übersicht aus. Nach der
+  Klärung dort „ablegen“ (einzeln oder alle): Die Einträge bleiben gespeichert, werden aber
+  nicht mehr übergeben. Messwerte des Decoders außerhalb des Vertragsbereichs (z. B. ein
+  gemeldeter Gain von 125 dB) verwirft das Gateway; eine Warnung scheitert daran nicht mehr.
 - **Stromversorgung:** Betrieb an DC/USV/LiFePO4 ist vorgesehen; SQLite läuft im WAL-Modus
   mit `synchronous=FULL`, ein abruptes Ausschalten verliert keine bestätigte Transaktion.
 

@@ -84,7 +84,9 @@ docker compose up -d --build
 - **AUX:** optionaler, austauschbarer Kurztext-Processor; die Originalzustellung hängt nie
   von ihm ab. Schattenbetrieb möglich.
 - **Weboberfläche:** Übersicht, RF-Analyse, Warnungsmonitor mit Rohdaten, Übergabe, AUX,
-  Test & Replay, Standortcode-Rechner, Einstellungen mit Audit. Ohne externe Ressourcen.
+  Test & Replay, Karte & Standort, Einstellungen mit Audit. Warngebiete stehen im Klartext
+  da („Raum Kassel (Hessen)“), die Standortcodes werden automatisch übersetzt. Der Browser
+  lädt nichts von fremden Servern; Kartenkacheln holt das Gateway selbst und hält sie vor.
 - **Replay:** FIC-Mitschnitte und synthetische Fixtures ohne SDR, deterministisch.
 
 ## Zentrale Entscheidung (Phase 0)
@@ -113,6 +115,7 @@ python tools/fic_inspect.py aufnahme.fic        # Decoder-Trace: Ensemble, jedes
 python tools/make_fixtures.py                   # gemeinsame Fixtures neu erzeugen
 python tools/check_bot_ingest.py --url … --token … --gateway-id …   # Ingest eines Hessenbot prüfen
 node tools/ui_smoke.mjs http://127.0.0.1:8080 ./ui-smoke dev-admin  # Oberfläche im Browser durchklicken
+python tools/build_geodata.py <ordner-mit-rohdaten>                 # mitgelieferte Umrisse und Ortsliste neu erzeugen
 ```
 
 ## Verbindung zum Hessenbot

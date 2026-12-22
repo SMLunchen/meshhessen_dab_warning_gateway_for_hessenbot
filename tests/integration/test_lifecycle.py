@@ -438,3 +438,63 @@ def test_same_fixture_gives_identical_results(tmp_path, contracts):
     assert a.envelopes() == b.envelopes() and len(a.envelopes()) == 4
     a.close()
     b.close()
+
+
+# --------------------------------------------------------------------------- field findings (first live reception)
+
+
+def outbox_states(bench) -> list[tuple[str, str | None]]:
+    return [(r["state"], r["last_error"]) for r in bench.db.query("SELECT state, last_error FROM outbox ORDER BY seq")]
+
+
+def test_implausible_decoder_measurement_never_blocks_a_warning(bench):
+    """Seen live: the decoder reported a gain of 125 dB and every event was rejected locally."""
+    sc = scenario().idle(5).rf(snr_db=18.0, frequency_offset_hz=1740.0, gain_db=125.0)
+    bench.run(full_alert(sc, text=None))
+    envelopes = bench.envelopes()
+    assert [e["event_type"] for e in envelopes] == ["warning.observed", "warning.transmission_ended"]
+    assert all(state == "pending" and error is None for state, error in outbox_states(bench))
+    assert envelopes[0]["reception"]["gain_db"] is None
+    assert envelopes[0]["reception"]["snr_db"] == 18.0  # the plausible values stay
+    assert bench.pipeline.backend["implausible"] == ["gain_db=125.0"]
+
+
+def test_invalid_reception_block_is_left_out_instead_of_rejecting_the_event(bench, contracts):
+    """Whatever goes wrong in the diagnostic figures: the warning itself is handed over."""
+    bench.pipeline.lifecycle.receiver.reception = lambda: {"snr_db": "strong", "rf_locked": "yes"}
+    bench.run(full_alert(scenario(), text=None))
+    envelopes = bench.envelopes()
+    assert len(envelopes) == 2 and all(e["reception"] is None for e in envelopes)
+    assert all(any(n.startswith("reception_omitted") for n in e["evidence"]["notes"]) for e in envelopes)
+    assert all(state == "pending" for state, _error in outbox_states(bench))
+    assert all(contracts.errors(ENVELOPE, e) == [] for e in envelopes)
+    assert len(bench.decoder_events("reception_omitted")) == 2
+
+
+def test_repeated_end_form_belongs_to_the_alert_that_ended(bench):
+    """Seen live: the End form is repeated about twenty times; that is one end, not twenty events."""
+    sc = scenario().idle(10).trigger(ALERT, seconds=5).sustain(SUBCH, 6).end(SUBCH, seconds=3, rate=10).idle(40)
+    bench.run(sc)
+    assert bench.events() == ["warning.observed", "warning.transmission_ended"]
+    assert bench.decoder_events("end_without_instance") == []
+    alert_id = bench.instances()[0]["alert_id"]
+    frames = [dict(r) for r in bench.db.query("SELECT seen_count, decoded FROM raw_frames WHERE alert_key = ?", (alert_id,))]
+    end_frames = [f for f in frames if '"form": "end"' in f["decoded"] or '"form":"end"' in f["decoded"]]
+    assert end_frames and sum(f["seen_count"] for f in end_frames) >= 20
+
+
+def test_end_form_without_any_alert_is_logged_once_not_per_frame(bench):
+    bench.run(scenario().idle(10).end(SUBCH, seconds=4, rate=10).idle(5))
+    assert bench.envelopes() == []
+    stray = bench.decoder_events("end_without_instance")
+    assert len(stray) == 1
+
+
+def test_new_alert_right_after_an_end_is_a_new_instance(bench):
+    """The End repetitions of the first alert must not swallow the next one."""
+    second = Alert(stage=0, iid=4, subchid=SUBCH, codes=[("Z1:87B", None)])
+    sc = scenario().idle(10).trigger(ALERT, 5).sustain(SUBCH, 4).end(SUBCH, seconds=2)
+    sc.trigger(second, 5).sustain(SUBCH, 4).end(SUBCH, seconds=2).idle(5)
+    bench.run(sc)
+    assert bench.events() == ["warning.observed", "warning.transmission_ended"] * 2
+    assert len({e["alert_id"] for e in bench.envelopes()}) == 2

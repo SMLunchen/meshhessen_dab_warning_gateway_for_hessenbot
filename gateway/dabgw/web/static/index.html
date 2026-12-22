@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>DAB+ Warning Gateway</title>
+<link rel="stylesheet" href="/static/leaflet.css">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="icon" href="data:,">
 </head>
@@ -34,16 +35,19 @@
   <a href="#/delivery">Übergabe</a>
   <a href="#/aux">AUX-Processor</a>
   <a href="#/test">Test &amp; Replay</a>
-  <a href="#/tools">Standortcode</a>
+  <a href="#/tools">Karte &amp; Standort</a>
   <a href="#/settings">Einstellungen</a>
 </nav>
 <main id="view" class="view" tabindex="-1"></main>
 <div id="tooltip" class="tooltip" role="status" hidden></div>
 <footer class="foot muted">
   Empfangsdiagnose. Kein zertifizierter Warnempfänger; Empfangsqualität ist keine Aussage über die Echtheit eines Inhalts.
+  Ortsnamen: GeoNames (CC BY 4.0). Umrisse: Natural Earth.
   <span id="version"></span>
 </footer>
+<script src="/static/leaflet.js"></script>
 <script src="/static/chart.js"></script>
+<script src="/static/map.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

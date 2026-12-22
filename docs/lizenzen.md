@@ -77,7 +77,22 @@ ETSI TS 101 756 wieder; die Location-Code-Berechnung folgt ETSI TS 104 089, Anha
 
 ## Oberfläche
 
-Keine Fremdbibliotheken, keine eingebetteten Schriften, Karten oder Icons Dritter.
+Keine eingebetteten Schriften oder Icons Dritter, keine Ressource von fremden Servern.
+Für die Karte liegt Folgendes im Image:
+
+| Bestandteil | Stand | Lizenz | Ort |
+|---|---|---|---|
+| Leaflet (Kartenbibliothek) | 1.9.4, unverändert aus dem npm-Paket (`sha512-nxS1ynzJOmOlHp+iL3FyWqK89GtNL8U8rvlMOsQdTTssxZwCXh8N2NB3GDQOL+YR3XnWyZAxwQixURb+FA74PA==`) | BSD-2-Clause, Text in `leaflet.LICENSE.txt` | `gateway/dabgw/web/static/leaflet.{js,css}` |
+| Umrisse von Ländern und Bundesländern, Umriss von Hessen | Natural Earth 1:10m und 1:50m, vereinfacht | gemeinfrei (public domain) | `gateway/dabgw/geodata/basemap.json`, `hessen.geojson` |
+| Ortsliste (rund 19 000 Orte, Deutschland ab 1 000 Einwohnern) | GeoNames `cities1000`/`cities15000`, Auszug | CC BY 4.0 – Namensnennung steht in der Fußzeile der Oberfläche | `gateway/dabgw/geodata/places.tsv` |
+
+Erzeugt mit `tools/build_geodata.py` (deterministisch, nur Standardbibliothek); die
+Rohdaten liegen nicht im Repository.
+
+**Kartenkacheln** gehören nicht zum Image. Das Gateway holt sie zur Laufzeit vom
+eingestellten Kachel-Server (Voreinstellung: der MeshHessen-Server) und speichert sie
+unter `/data/tiles`. Kartendaten © OpenStreetMap-Mitwirkende (ODbL); der Hinweis steht in
+jeder Karte. Wer einen anderen Server einträgt, muss dessen Nutzungsbedingungen einhalten.
 
 ## Testdaten
 

@@ -85,6 +85,8 @@ const describe = () => evaluate(`JSON.stringify({
   errors: [...document.querySelectorAll('#view .note.bad')].map(e => e.textContent),
   cards: document.querySelectorAll('#view .card, #view .tile').length,
   svgs: document.querySelectorAll('#view svg').length,
+  maps: document.querySelectorAll('#view .leaflet-container').length,
+  areaTitle: document.querySelector('#view .area-title')?.textContent || null,
   rows: document.querySelectorAll('#view tbody tr').length,
   overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
 })`).then(JSON.parse);
@@ -108,6 +110,13 @@ for (const [index, tab] of tabs.entries()) {
   report[tab] = await describe();
   await shot(`${String(index + 1).padStart(2, "0")}-${tab}`);
 }
+// Map and place search: type a place like a user, expect its name and a map.
+await evaluate(`document.querySelector('#nav a[href="#/tools"]').click()`);
+await sleep(2500);
+await evaluate(`(() => { const i = document.querySelector('#view form input'); i.value = 'Kassel'; document.querySelector('#view form button').click(); })()`);
+await sleep(3500);
+report.placeSearch = await describe();
+await shot("09b-place-search");
 // Impatient user: click through all tabs without waiting. Exactly the last page must remain.
 for (const tab of tabs) await evaluate(`document.querySelector('#nav a[href="#/${tab}"]').click()`);
 await evaluate(`document.querySelector('#nav a[href="#/alerts"]').click()`);
@@ -156,7 +165,14 @@ for (const tab of tabs) {
   if (r.errors.length) failures.push(`${tab}: ${r.errors.join("; ")}`);
   if (r.overflowX) failures.push(`${tab}: page scrolls sideways`);
 }
-for (const name of ["rapidClicks", "testAlerts", "alertDetail", "testPage", "mobileDashboard"]) {
+if (report.tools.maps !== 1) failures.push(`map page shows ${report.tools.maps} maps`);
+if (report.placeSearch.maps !== 1 || !(report.placeSearch.areaTitle || "").includes("Kassel")) {
+  failures.push(`place search: ${report.placeSearch.maps} maps, title ${report.placeSearch.areaTitle}`);
+}
+if (report.alertDetail.maps !== 1 || !report.alertDetail.areaTitle) {
+  failures.push(`warning detail: ${report.alertDetail.maps} maps, area ${report.alertDetail.areaTitle}`);
+}
+for (const name of ["placeSearch", "rapidClicks", "testAlerts", "alertDetail", "testPage", "mobileDashboard"]) {
   const r = report[name];
   if (r.h1.length !== 1) failures.push(`${name}: ${r.h1.length} headings (${r.h1.join(" | ")})`);
   if (r.errors.length) failures.push(`${name}: ${r.errors.join("; ")}`);

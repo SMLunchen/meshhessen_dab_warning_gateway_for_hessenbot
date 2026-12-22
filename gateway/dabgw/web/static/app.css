@@ -19,6 +19,10 @@
   --test-stripe: #fbb315;
   --code-bg: #f1f1f1;
   --mark-bg: rgba(37, 125, 224, 0.16);
+  /* Outlines shown where no map tile is available; close to the tiles they stand in for. */
+  --map-land: #f2efe9;
+  --map-water: #aad3df;
+  --map-line: #9d9d9d;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -34,6 +38,9 @@
     --wash: rgba(51, 140, 237, 0.14);
     --code-bg: #242424;
     --mark-bg: rgba(51, 140, 237, 0.26);
+    --map-land: #1a1a2e;
+    --map-water: #1a3a4a;
+    --map-line: #5f6480;
   }
 }
 * { box-sizing: border-box; }
@@ -178,9 +185,27 @@ summary { cursor: pointer; color: var(--text-2); }
 }
 .tooltip b { font-size: 14px; }
 .tooltip .t-time { color: var(--text-2); }
-.map-cell { fill: var(--series-1); fill-opacity: 0.40; stroke: var(--surface); stroke-width: 1; }
-.map-cell:hover { fill-opacity: 0.65; }
-.map-frame { fill: none; stroke: var(--grid); }
+/* Map (Leaflet). Colours follow the roles above; the tiles bring their own. */
+.map { height: 340px; border: 1px solid var(--border); border-radius: 6px; background: var(--map-water); z-index: 0; }
+.map.tall { height: min(62vh, 560px); min-height: 340px; }
+.map.pick { cursor: crosshair; }
+.map .leaflet-container, .leaflet-container { font: inherit; }
+.leaflet-container { background: var(--map-water); color: var(--text); }
+.leaflet-bar a, .leaflet-bar button { background: var(--surface); color: var(--text); }
+.leaflet-container .leaflet-control-attribution { background: var(--surface); color: var(--text-2); opacity: 0.9; }
+.leaflet-bar a { border-bottom-color: var(--border); }
+.leaflet-control-attribution { font-size: 11px; }
+.leaflet-control-attribution a { color: var(--text-2); }
+.leaflet-tooltip { background: var(--surface); color: var(--text); border-color: var(--border); }
+.leaflet-tooltip.map-place { background: none; border: 0; box-shadow: none; padding: 0 2px; font-size: 12px; color: var(--text); }
+.leaflet-tooltip.map-place::before { display: none; }
+.leaflet-tooltip.map-area-label { font-weight: 600; font-size: 12px; }
+.map-buttons { display: flex; }
+.map-buttons button { border: 0; border-right: 1px solid var(--border); padding: 5px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+.map-buttons button:last-child { border-right: 0; }
+.map-buttons button:hover { background: var(--wash); }
+.area-title { font-size: 17px; font-weight: 600; margin: 2px 0 8px; overflow-wrap: anywhere; }
+input.wide { min-width: min(420px, 100%); flex: 1 1 320px; }
 @media (max-width: 640px) {
   .view { padding: 10px; }
   .kv { grid-template-columns: 1fr; }

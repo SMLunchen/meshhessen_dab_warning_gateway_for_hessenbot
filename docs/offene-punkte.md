@@ -5,15 +5,18 @@ Stand 22.12.2026, Version 0.1.0. Diese Liste gehört zu den Lieferobjekten des A
 
 ## Blocker für den Live-Betrieb
 
-1. **Kein Live-Nachweis.** Entwickelt und getestet wurde ohne RTL-SDR und ohne Empfang von
-   5C. Offen sind D01, D13, D17 vollständig und D02, D05, D11, D12, D14 in ihrem
-   Hardware-Anteil ([abnahme.md](abnahme.md)). Die Phase-0-Nachweise 1 bis 6 stehen aus
-   ([phase0-machbarkeit.md](phase0-machbarkeit.md), Abschnitt 5).
-2. **Textweg für ASA DE nicht verifiziert.** Welche Textkomponente (DLS, Journaline, keine)
-   der reale Dienst trägt und wie sie mit dem Alarm verknüpft ist, ist nicht am Signal
-   belegt. Solange das fehlt, ist die vollautomatische Textweiterleitung nicht abnahmefähig
-   – der Auftrag nennt das ausdrücklich einen dokumentierten Blocker. Fremdbeobachtungen
-   (WarnBridge) deuten auf Journaline und auf wiederkehrende Alarme ohne Text hin.
+1. **Live-Nachweis erst in Teilen.** Seit dem 22.12.2026 läuft ein Gateway an einem Pi mit
+   RTL-SDR auf 5C (siehe „Erster Live-Empfang“ unten). Belegt ist damit die Dekodierung der
+   realen Signalisierung. Offen bleiben D13 und D17 vollständig, D05, D11, D12, D14 in ihrem
+   Hardware-Anteil ([abnahme.md](abnahme.md)) und die Phase-0-Nachweise zu Text und
+   Journaline ([phase0-machbarkeit.md](phase0-machbarkeit.md), Abschnitt 5).
+2. **Textweg für ASA DE: bisher kein Text beobachtet.** Die wiederkehrende Aussendung trägt
+   kein DLS-Label, nur eine Ansage im Audio; das Gateway meldet sie korrekt als „kein Text“.
+   Ob eine echte Warnung Text über DLS oder Journaline mitbringt, ist weiter offen
+   (Journaline ist über das unveränderte welle-cli nicht zugänglich). Solange das fehlt, ist
+   die vollautomatische Textweiterleitung nicht abnahmefähig – der Auftrag nennt das
+   ausdrücklich einen dokumentierten Blocker. Eine reine Audio-Warnung ließe sich nur über
+   Transkription erschließen (nicht umgesetzt, Punkt 10).
 3. **Amtliche Entwarnung wird nicht erkannt.** `warning.all_clear` ist im Vertrag
    definiert, wird vom Gateway aber nie erzeugt. Entwarnungs-Wortlaut im Text wird nur als
    Hinweis in `evidence.notes` vermerkt. Begründung: Eine falsche Entwarnung ist der
@@ -26,6 +29,42 @@ Stand 22.12.2026, Version 0.1.0. Diese Liste gehört zu den Lieferobjekten des A
    realen Ingest stehen `tools/check_bot_ingest.py`, die Fixtures und der Dev-Stack bereit
    (Hessenbot-Auftrag 3.4 bis 3.6); dort gelaufen ist noch nichts. Die Aufstellung auf
    einem Gerät unter Linux (Bot muss an der Docker-Bridge lauschen) ist am Pi zu bestätigen.
+
+## Erster Live-Empfang (22.12.2026, Pi mit RTL-SDR, Kanal 5C)
+
+Beobachtet über die Oberfläche des Geräts, 17:15 bis 20:35 UTC:
+
+- Ensemble „DR Deutschland“ (EId `10BC`, ECC `E0`), SNR 15 bis 20 dB, Heartbeat durchgehend.
+- Dienst „ASA DE“ (SId `10C4`, Sub-Channel 1) sendet etwa alle fünf Minuten eine rund
+  30 Sekunden lange Alarmmeldung: Pre-trigger (4 s vorher), Trigger, Sustain, End.
+  `stage_raw = 0` (Level 1 Start), `incident_id = 15`, vier Location Codes am Eiffelturm in
+  Paris, kein DLS-Text, Audio wird aufgezeichnet. 33 Instanzen in rund drei Stunden, alle
+  sauber als eine Instanz mit zwei Ereignissen erfasst.
+- Formal ist das eine echte Meldung (nicht Stage 7). Das Gateway stuft sie als „außerhalb“
+  ein und übergibt sie; verwerfen muss sie der Bot anhand des Gebiets.
+
+Dabei gefundene und behobene Fehler:
+
+- **Alle Ereignisse der ersten zwei Stunden wurden lokal abgelehnt** („0 ok, 2 Fehler“):
+  Der Decoder meldete einen Gain von 125 dB, der Vertrag erlaubt höchstens 100, und das
+  Gateway verwarf deshalb das ganze Ereignis. Jetzt werden unplausible Messwerte verworfen,
+  notfalls der ganze Block `reception`; eine Warnung scheitert nie mehr an einer Diagnosezahl.
+- **Die End-Meldung wird rund zwanzigmal wiederholt**; jede Wiederholung erzeugte einen
+  Eintrag „end_without_instance“ (627 in drei Stunden). Sie werden jetzt der gerade
+  beendeten Meldung zugerechnet.
+- **Die Karte zeigte nichts**: nur das Rechteck um Hessen und eine unsichtbar kleine Zelle.
+
+Offen aus diesem Lauf:
+
+- **Zwei Empfangsunterbrechungen** (19:20 bis 19:34 und 20:09 bis 20:27 UTC) waren kein
+  Fehler: In dieser Zeit wurde der SDR-Stick am Gerät getauscht. Der Supervisor hat den
+  Empfänger danach von selbst wieder gestartet. Ein Ausfall ohne Eingriff wurde in diesem
+  Lauf nicht beobachtet; der Dauerlauf (D13) steht weiter aus.
+- **`pre_trigger_sec:63`**: Das Sec-Feld des Pre-triggers steht auf 63. Zu klären, was die
+  Norm für diesen Wert vorsieht; ausgewertet wird das Feld nicht.
+- Die abgelehnten Ereignisse aus den ersten zwei Stunden lassen sich nicht nachliefern
+  (Revisionen sind unveränderlich). Sie betreffen nur die Pariser Dauer-Aussendung und
+  können unter „Übergabe“ abgelegt werden.
 
 ## Fachliche Einschränkungen
 
@@ -42,9 +81,11 @@ Stand 22.12.2026, Version 0.1.0. Diese Liste gehört zu den Lieferobjekten des A
 7. **Erkennung von Test-Wortlaut ist eine kleine Regelliste** („Probewarnung“, „Übung“ …
    mit Verneinungsprüfung). Sie stuft nie auf „echt“ hoch und meldet bei Widerspruch zur
    Signalisierung `unknown`. Sie ist nicht gegen reale Texte kalibriert.
-8. **Region of Interest ist das umschließende Rechteck von Hessen**, keine Landesgrenze.
-   Nur Anzeige; für genaue Aussagen eine amtliche Geometrie hinterlegen
-   (`config/regions/README.md`).
+8. **Region of Interest ist ein vereinfachter Umriss von Hessen** (Natural Earth 1:10m),
+   keine amtliche Grenze; Zellen näher als 2 km am Umriss gelten als „berührt Region“. Nur
+   Anzeige; für genaue Aussagen eine amtliche Geometrie hinterlegen
+   (`config/regions/README.md`). Die Ortsangaben („Raum Kassel“) sind aus Zellmitte und
+   Ortsliste abgeleitet, keine amtlichen Gebietsnamen, und gehen nicht an den Bot.
 9. **Kein IQ-Mitschnitt, kein Signalpegel, keine USB-Drop-Zählung** – das Backend liefert
    sie nicht. Gespeichert werden FIC-Mitschnitt (nur CRC-gültige FIBs) und Audio.
 10. **Keine Transkription.** Audio wird aufgezeichnet, nicht in Text gewandelt (COULD/P2).
@@ -65,8 +106,11 @@ Stand 22.12.2026, Version 0.1.0. Diese Liste gehört zu den Lieferobjekten des A
     nicht (Namenskollision zweier Skripte, kein Tab reagierte) – gefunden beim ersten
     Anklicken, behoben, und seither durch `tests/integration/test_web_scripts.py` und den
     Browser-Durchlauf `tools/ui_smoke.mjs` abgesichert. Gesehen wurden alle Bereiche mit
-    Replay-Daten, hell, dunkel und schmal. Diagramme mit echten Messwerten, die Karte mit
-    Gebieten in Hessen und die Audiowiedergabe hat noch niemand gesehen.
+    Replay-Daten, hell, dunkel und schmal. Seit dem ersten Live-Empfang auch mit echten
+    Messwerten. Eine Warnung für ein Gebiet in Hessen und eine mit Text hat die Oberfläche
+    noch nicht gezeigt.
+    Der Kartenhintergrund kommt vom MeshHessen-Kachel-Server; der deckt nur Deutschland ab.
+    Außerhalb davon und ohne Internet zeigt die Karte mitgelieferte Umrisse und Ortsnamen.
 16. **Betriebsschritte am Pi unerprobt** (udev, Treibersperre, Gruppen-ID, Hotplug mit
     echtem Stick, Temperatur-/Zeitstatus im Container).
 17. **Sitzungen der Oberfläche liegen im Arbeitsspeicher**; ein Neustart meldet alle ab.

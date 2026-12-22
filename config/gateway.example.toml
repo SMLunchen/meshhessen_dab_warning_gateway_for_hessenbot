@@ -88,7 +88,7 @@ delivery_log_days = 90            # [UI]
 min_free_mb = 256                 # [UI] below this, raw recordings are suspended
 
 [relevance]
-region_file = ""                  # GeoJSON of the region of interest; empty: bounding box of Hessen
+region_file = ""                  # GeoJSON of the region of interest; empty: bundled outline of Hessen
 region_name = "Hessen"
 
 [ui]
@@ -98,6 +98,15 @@ timezone = "Europe/Berlin"        # [UI] display only; everything is stored in U
 session_hours = 12
 secure_cookie = false             # true when the interface is served through HTTPS
 anonymous_read = false            # true: read-only pages without login (trusted LAN only)
+# Background map. The gateway fetches the tiles and keeps them under /data/tiles; the browser
+# only talks to the gateway. Empty map_tile_url: no tiles, bundled outlines and place names only.
+map_tile_url = "https://tile.meshhessenclient.de/osm/{z}/{x}/{y}.png"        # [UI]
+map_tile_url_dark = "https://tile.meshhessenclient.de/dark/{z}/{x}/{y}.png"  # [UI] empty: same as light
+map_tile_token_header = "X-MH-Client"   # sent only when TILE_TOKEN is set in .env
+map_attribution = "© OpenStreetMap-Mitwirkende · Kacheln: MeshHessen"
+map_max_zoom = 18
+map_cache_mb = 200
+map_cache_days = 30
 
 [replay]
 fixtures_dir = ""                 # empty: contracts/fixtures/replay inside the image

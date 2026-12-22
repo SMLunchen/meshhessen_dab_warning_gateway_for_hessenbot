@@ -1,6 +1,6 @@
 # Entwicklungsauftrag – Hessenbot: externe Warnquellen und DAB+-Integration
 
-**Version:** 1.1 – Entwurf · 22.12.2026 (ergänzt nach Umsetzung des Gateways 0.1.0)  
+**Version:** 1.2 – Entwurf · 22.12.2026 (ergänzt nach Umsetzung des Gateways 0.1.0 und dem ersten Live-Empfang)  
 **Zielprojekt:** [chrishaef/Hessenbot](https://github.com/chrishaef/Hessenbot)  
 **Gegenstelle:** MeshHessen DAB+ Warning Gateway – [SMLunchen/meshhessen_dab_warning_gateway_for_hessenbot](https://github.com/SMLunchen/meshhessen_dab_warning_gateway_for_hessenbot)  
 **Schnittstellenvertrag:** Abschnitt 5 und 6 des begleitenden Dokuments `MeshHessen_DAB_Warndecoder_Entwicklungsauftrag.md` (API v1); beide Aufträge müssen gemeinsam implementiert und getestet werden. Die maschinenlesbare, verbindliche Fassung liegt im Gateway-Repository unter [`contracts/`](contracts/README.md): JSON Schema 2020-12, OpenAPI 3.1 und gemeinsame Fixtures.
@@ -12,7 +12,11 @@
 > - `GET /api/v1/warnings/health` ist nicht mehr optional (3.1); Verhalten des Gateways bei den einzelnen Antworten ist konkretisiert (3.3).
 > - Abschnitt 4.1, 12 und 13 an den Stand angepasst.
 >
-> Stand der Gegenstelle: gegen synthetische, normgerecht erzeugte Daten getestet, **noch nicht an einem realen DAB-Signal**. Welche Textkomponente ASA DE real trägt, ist offen; der Bot muss deshalb besonders den Fall „Signalisierung ohne Text“ sauber beherrschen.
+> **Änderungen in 1.2** (erster Live-Empfang am 22.12.2026, Kanal 5C):
+> - Neu in 3.5: **Dauer-Aussendung von „ASA DE“** – etwa alle fünf Minuten eine echte Alarmmeldung ohne Text für ein Gebiet in Paris. Der Bot bekommt dadurch laufend Ereignisse, die er anhand des Gebiets verwerfen muss.
+> - Neu in 3.5: `reception` kann `null` sein (Hinweis `reception_omitted`).
+>
+> Stand der Gegenstelle: gegen synthetische, normgerecht erzeugte Daten getestet und seit dem 22.12.2026 an einem realen Signal in Betrieb (Signalisierung wird dekodiert; eine Warnung mit Text oder für Hessen wurde noch nicht beobachtet). Die beobachtete Aussendung trägt **keinen Text**, nur eine Ansage im Audio; der Bot muss deshalb besonders den Fall „Signalisierung ohne Text“ sauber beherrschen.
 
 ## 1. Ausgangslage und Ziel
 
@@ -153,6 +157,8 @@ Version 1.0 ließ einige Punkte offen. Sie sind im Gateway festgelegt, in `contr
 - **Gebiet:** `area.scope = ensemble` (ohne Location Codes signalisiert, keine Geometrie), `coded` (Location Codes in der Notation `Z1:92C`, Geometrie als `MultiPolygon`) oder `unknown`. `area.status = partial` bei unvollständig empfangenem Alert Set. Die Geometrie sind die signalisierten Zellen, keine Verwaltungsgrenzen.
 - **IDs:** `ensemble_id` 4 Hex-Ziffern groß ohne Präfix, `ecc` 2, `service_id` 4 oder 8; `subchannel_id` und `incident_id` sind Zahlen.
 - **`evidence.notes`** sind Freitext für Menschen mit stabilem Präfix vor dem ersten Doppelpunkt (Liste in `contracts/README.md`). Für Entscheidungen des Bots sind die strukturierten Felder maßgeblich; einzig `possible_continuation_of:<alert_id>` ist als Korrelationshinweis gedacht.
+- **`reception` kann `null` sein.** Liefert der Decoder einen Messwert außerhalb des Vertragsbereichs, lässt das Gateway den ganzen Block weg und vermerkt `reception_omitted` in `evidence.notes`. Das Ereignis ist trotzdem vollständig und zu übernehmen.
+- **Dauer-Aussendung auf 5C (Beobachtung vom 22.12.2026):** Der Dienst „ASA DE“ (SId `10C4`, Sub-Channel 1) strahlt etwa alle fünf Minuten eine rund 30 Sekunden lange Alarmmeldung aus: Pre-trigger, Trigger, Sustain, End; `stage_raw = 0`, `incident_id = 15`, vier Location Codes (`Z1:894090`, `…91`, `…94`, `…95`) am Eiffelturm in Paris, kein Text, nur eine Ansage im Audio. Formal ist das eine echte Meldung (`test_status = actual`, nicht Stage 7); adressiert ist sie an ein Gebiet, in dem kein deutscher Empfänger steht. Für den Bot heißt das: rund 290 Warninstanzen pro Tag mit je `warning.observed` und `warning.transmission_ended`, jeweils neue `alert_id`, `content_status = absent`. Er muss sie **anhand der Geometrie** als nicht relevant erkennen (kein Schnitt mit dem Zielgebiet) und darf daraus keine Funkmeldung erzeugen – auch nicht „DAB-Warnung ohne Text“. Das Gateway filtert sie bewusst nicht heraus (die geografische Entscheidung liegt beim Bot) und markiert sie auch nicht als Test. Als Dauertest für Ingest, Deduplizierung und Gebietsfilter sind sie gut geeignet.
 - **Empfangszustand:** Die Achse „Übertragungszustand DAB“ aus 4.1 speist sich aus `source.phase` der Ereignisse. Den Wert `receive_unknown` leitet der Bot aus dem Empfängerstatus ab: `receiver_state` ungleich `receiving`/`degraded`, `asa_state = unknown` oder ein veralteter Status.
 - **AUX-Ergebnisse:** Das Gateway übergibt Ergebnisse mit Status `candidate`, `no_summary` und `over_budget`. Im Schattenbetrieb des Gateways kommt nichts. Technisch geprüft hat das Gateway bereits Job, Revision, Hash, Belegspannen und Bytebudget; die Prüfungen nach Abschnitt 7.2 bleiben vollständig beim Bot.
 - **Additive Felder gegenüber Version 1.0:** `source.decoder_commit`, im Empfängerstatus `ensemble_id` und `uptime_s`, im Processor-Ergebnis `applied_rules`. Unbekannte Felder sind nach den Kompatibilitätsregeln zu ignorieren.

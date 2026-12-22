@@ -236,6 +236,21 @@ class OutboxWorker:
         self.wake()
         return cur.rowcount == 1
 
+    def set_aside(self, event_id: str | None = None) -> int:
+        """Mark one or all dead letters and conflicts as dealt with.
+
+        Nothing is deleted and nothing is sent: the record stays as it is, only the
+        open point for the operator disappears. Returns the number of events changed.
+        """
+        sql = "UPDATE outbox SET state = ? WHERE state IN (?, ?)"
+        params: list = [store.OUTBOX_SET_ASIDE, store.OUTBOX_DEAD, store.OUTBOX_CONFLICT]
+        if event_id is not None:
+            sql += " AND event_id = ?"
+            params.append(event_id)
+        with self.db.write() as conn:
+            cur = conn.execute(sql, params)
+        return cur.rowcount
+
     def status(self) -> dict:
         counts = store.outbox_counts(self.db)
         oldest = self.db.scalar("SELECT MIN(created_at) FROM outbox WHERE state = ?", (store.OUTBOX_PENDING,))
@@ -246,6 +261,7 @@ class OutboxWorker:
             "delivered": counts[store.OUTBOX_DELIVERED],
             "dead_letter": counts[store.OUTBOX_DEAD],
             "conflict": counts[store.OUTBOX_CONFLICT],
+            "set_aside": counts[store.OUTBOX_SET_ASIDE],
             "oldest_pending_at": oldest,
             "last_success_at": rfc3339_ms(self.last_success_at) if self.last_success_at else None,
             "last_attempt_at": rfc3339_ms(self.last_attempt_at) if self.last_attempt_at else None,

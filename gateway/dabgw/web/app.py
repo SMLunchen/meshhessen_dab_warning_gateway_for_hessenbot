@@ -12,6 +12,7 @@ import asyncio
 import csv
 import io
 import json
+import re
 import time
 import zipfile
 from contextlib import asynccontextmanager
@@ -22,7 +23,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .. import __version__, store
+from .. import __version__, geo, store
 from ..config import EDITABLE, RECEPTION_AFFECTING, Settings
 from ..db import Database
 from ..fic import location
@@ -139,6 +140,49 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         if path.parent != STATIC_DIR.resolve() or not path.is_file():
             raise HTTPException(404)
         return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    # ------------------------------------------------------------------ map background
+
+    @app.get("/map/tiles/{style}/{z}/{x}/{y}")
+    async def map_tile(request: Request, style: str, z: int, x: int, y: int):
+        """Background tile from the gateway's own cache; the gateway asks the tile server."""
+        need(request)
+        tile = await runtime.tiles.get(style, z, x, y)
+        if tile is None:
+            # "No map data here" is a normal answer, not a fault: the outlines show instead.
+            return Response(status_code=204, headers={"Cache-Control": "private, max-age=600"})
+        return Response(tile[0], media_type=tile[1], headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/map/basemap.json")
+    async def map_basemap(request: Request):
+        """Bundled outlines (countries, German states). Shown where no tile is available."""
+        need(request)
+        data = geo.basemap_bytes()
+        if data is None:
+            raise HTTPException(404, "keine Umrisse vorhanden")
+        return Response(data, media_type="application/json", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/ui/places")
+    async def map_places(request: Request, s: float, w: float, n: float, e: float, limit: int = 14):
+        """Largest places in a map section; labels for the map where no tile is available."""
+        need(request)
+        if not (-90 <= s < n <= 90 and -180 <= w < e <= 180):
+            raise HTTPException(400, "ungültiger Kartenausschnitt")
+        found = geo.default_gazetteer().within(s, w, n, e, limit=max(1, min(limit, 40)))
+        return {"items": [p.to_json() for p in found]}
+
+    @app.get("/api/ui/map")
+    async def map_config(request: Request):
+        need(request)
+        reg = runtime.pipeline.lifecycle.region
+        return {
+            "tiles": runtime.tiles.enabled(),
+            "tile_status": runtime.tiles.status(),
+            "attribution": str(settings.get("ui.map_attribution") or ""),
+            "max_zoom": int(settings.get("ui.map_max_zoom")),
+            "region": {"name": reg.name, "geojson": reg.geojson, "precision": reg.precision,
+                       "tolerance_km": reg.tolerance_km},
+        }
 
     # ------------------------------------------------------------------ session
 
@@ -280,6 +324,7 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             " (SELECT COUNT(*) FROM outbox o WHERE o.alert_id = i.alert_id AND o.state = 'delivered') AS delivered,"
             " (SELECT COUNT(*) FROM outbox o WHERE o.alert_id = i.alert_id AND o.state IN ('dead_letter','conflict'))"
             " AS failed,"
+            " (SELECT COUNT(*) FROM outbox o WHERE o.alert_id = i.alert_id AND o.state = 'set_aside') AS set_aside,"
             " (SELECT j.state FROM processor_jobs j WHERE j.alert_id = i.alert_id ORDER BY j.revision DESC LIMIT 1)"
             " AS processor_state"
             f" FROM alert_instances i WHERE {' AND '.join(where)} ORDER BY i.first_seen_at DESC LIMIT ? OFFSET ?"
@@ -293,9 +338,19 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             item["ensemble_label"] = runtime_info.get("ensemble_label")
             item["location_codes"] = len(runtime_info.get("codes") or [])
             item["area_scope"] = runtime_info.get("area_scope")
+            item["area"] = describe(runtime_info.get("codes") or [], item.get("relevance"))
             items.append(item)
         total = db.scalar(f"SELECT COUNT(*) FROM alert_instances i WHERE {' AND '.join(where)}", tuple(params))
-        return {"ns": ns, "total": total, "items": items}
+        return {"ns": ns, "total": total, "items": items, "region_name": runtime.pipeline.lifecycle.region.name}
+
+    def describe(codes: list[str], relevance: str | None) -> dict[str, Any] | None:
+        """Plain-language reading aid for a list of location codes (never part of an event)."""
+        if not codes:
+            return None
+        try:
+            return geo.describe_codes(codes, runtime.pipeline.lifecycle.region.rings, relevance)
+        except Exception:  # a reading aid must never break a page
+            return None
 
     def alert_detail(db: Database, alert_id: str) -> dict[str, Any]:
         instance = db.query_one("SELECT * FROM alert_instances WHERE alert_id = ?", (alert_id,))
@@ -304,6 +359,7 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         info = dict(instance)
         info["flags"] = store.loads(info["flags"], [])
         info["runtime"] = store.loads(info["runtime"], {})
+        info["area"] = describe(info["runtime"].get("codes") or [], info.get("relevance"))
         revisions = []
         for row in db.query("SELECT * FROM alert_revisions WHERE alert_id = ? ORDER BY revision", (alert_id,)):
             item = dict(row)
@@ -421,6 +477,20 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         if not done:
             raise HTTPException(409, "Ereignis ist nicht im Zustand dead_letter/conflict")
         return {"ok": True}
+
+    @app.post("/api/ui/outbox/set-aside")
+    async def set_aside(request: Request):
+        """Mark rejected events as dealt with (one by ``event_id``, or all). Nothing is deleted."""
+        role = need(request, admin=True)
+        data = await body(request)
+        event_id = data.get("event_id")
+        if event_id is not None and not isinstance(event_id, str):
+            raise HTTPException(400, "event_id: Text erwartet")
+        changed = runtime.outbox.set_aside(event_id)
+        runtime.audit(role, role, "outbox_set_aside", {"event_id": event_id or "all", "changed": changed}, remote(request))
+        if event_id is not None and not changed:
+            raise HTTPException(409, "Ereignis ist nicht im Zustand dead_letter/conflict")
+        return {"ok": True, "changed": changed}
 
     @app.get("/api/ui/processor")
     async def processor(request: Request, ns: str = "live", limit: int = 100):
@@ -577,30 +647,61 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
 
     # ------------------------------------------------------------------ tools
 
+    _COORDINATES = re.compile(r"^\s*(-?\d{1,3}(?:[.,]\d+)?)\s*°?\s*[NS]?\s*[;,\s]\s*(-?\d{1,3}(?:[.,]\d+)?)\s*°?\s*[EOW]?\s*$",
+                              re.IGNORECASE)  # fmt: skip
+    _LOCATION_CODE = re.compile(r"^\s*Z\s*\d{1,2}\s*:\s*[0-9A-F]{1,6}\s*$", re.IGNORECASE)
+    _PRESENTATION = re.compile(r"^\s*(DLI://)?[1-8]{4}[-\s]?[1-8]{4}[-\s]?[1-8]{4}\s*$", re.IGNORECASE)
+
     @app.get("/api/ui/location")
-    async def location_tool(request: Request, code: str = "", lat: float | None = None, lon: float | None = None):
-        """Offline location code decoder (ETSI TS 104 089, annexes A and F)."""
+    async def location_tool(request: Request, q: str = "", code: str = "", lat: float | None = None,
+                            lon: float | None = None):  # fmt: skip
+        """Place, coordinates or location code - answered offline (ETSI TS 104 089, annexes A and F).
+
+        ``q`` takes whatever the operator typed: a place name, "50.11, 8.68", ``Z1:87BDAB``
+        or the entry format ``1252-8477-6411``.
+        """
         need(request)
+        gazetteer = geo.default_gazetteer()
+        kind, place, alternatives, point = "code", None, [], None
+        text = (q or code).strip()[:120]
         try:
-            if code:
-                text = code.strip()
-                if "-" in text or text.upper().startswith("DLI"):
-                    zone, digits = location.parse_presentation_code(text)
-                else:
-                    zone, digits = location.parse_code(text)
-            elif lat is not None and lon is not None:
-                zone, digits = location.encode(lat, lon)
+            if text and _LOCATION_CODE.match(text):
+                zone, digits = location.parse_code(re.sub(r"\s+", "", text))
+            elif text and (_PRESENTATION.match(text) or text.upper().startswith("DLI")):
+                zone, digits = location.parse_presentation_code(text)
             else:
-                raise HTTPException(400, "code oder lat/lon angeben")
+                match = _COORDINATES.match(text) if text else None
+                if match:
+                    lat, lon = float(match.group(1).replace(",", ".")), float(match.group(2).replace(",", "."))
+                elif text:
+                    found = gazetteer.search(text)
+                    if not found:
+                        raise HTTPException(404, f"Kein Ort, keine Koordinate und kein Standortcode erkannt: {text}")
+                    place, alternatives = found[0], found[1:]
+                    lat, lon = place.lat, place.lon
+                    kind = "place"
+                if lat is None or lon is None:
+                    raise HTTPException(400, "Ort, Koordinaten oder Standortcode angeben")
+                if kind != "place":
+                    kind = "coordinates"
+                point = {"lat": lat, "lon": lon}
+                zone, digits = location.encode(lat, lon)
             canonical = location.format_code(zone, digits)
+            relevance = runtime.pipeline.lifecycle.region.evaluate("coded", [canonical])
             return {
+                "kind": kind,
+                "query": text,
                 "code": canonical,
                 "zone": zone,
                 "digits": digits,
                 "presentation": location.presentation_code(zone, digits) if len(digits) == 6 else None,
                 "cells": [vars(c) for c in location.cells(zone, digits)],
                 "geometry": location.to_geometry([canonical]),
-                "relevance": runtime.pipeline.lifecycle.region.evaluate("coded", [canonical]),
+                "relevance": relevance,
+                "area": describe([canonical], relevance),
+                "point": point,
+                "place": place.to_json() if place else None,
+                "alternatives": [p.to_json() for p in alternatives],
             }
         except LocationCodeError as exc:
             raise HTTPException(422, str(exc)) from exc

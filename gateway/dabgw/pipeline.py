@@ -16,6 +16,7 @@ and to the bot as receiver status; it never ends or changes a warning.
 from __future__ import annotations
 
 import logging
+import math
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +41,15 @@ FIC_LOST_AFTER_S = 3.0
 STARTING_GRACE_S = 30.0
 WINDOW_S = 10.0
 DEGRADED_CRC_RATIO = 0.10
+
+
+# Ranges of the reception block in the warning envelope (contracts/schema).
+MEASUREMENT_LIMITS = {
+    "snr_db": (-50.0, 100.0),
+    "signal_dbfs": (-200.0, 0.0),
+    "frequency_offset_hz": (-1_000_000.0, 1_000_000.0),
+    "gain_db": (-20.0, 100.0),
+}
 
 
 class Pipeline:
@@ -224,9 +234,25 @@ class Pipeline:
         self._crc_counter = total
 
     def feed_backend(self, status: dict[str, Any] | None, error: str | None = None) -> None:
-        """Backend status sample: snr_db, frequency_offset_hz, gain_db, synced, signal_dbfs."""
+        """Backend status sample: snr_db, frequency_offset_hz, gain_db, synced, signal_dbfs.
+
+        Measurements come from a third-party decoder. A value outside the range the
+        contract allows is dropped here (and named in ``implausible``), so that a
+        diagnostic number can never make a warning event invalid.
+        """
         self.backend_error = error
         if status is not None:
+            status = dict(status)
+            implausible = []
+            for key, (low, high) in MEASUREMENT_LIMITS.items():
+                value = status.get(key)
+                if value is None:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+                        or not low <= value <= high:
+                    implausible.append(f"{key}={value!r}"[:60])
+                    status[key] = None
+            status["implausible"] = implausible
             self.backend = status
             self.backend_at = self.clock.now()
             self.backend_mono = self.clock.monotonic()

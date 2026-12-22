@@ -110,7 +110,7 @@ DEFAULTS: dict[str, Any] = {
         "min_free_mb": 256,
     },
     "relevance": {
-        "region_file": "",  # GeoJSON of the region of interest; empty: bundled Hessen bounding box
+        "region_file": "",  # GeoJSON of the region of interest; empty: bundled outline of Hessen
         "region_name": "Hessen",
     },
     "ui": {
@@ -120,6 +120,15 @@ DEFAULTS: dict[str, Any] = {
         "session_hours": 12,
         "secure_cookie": False,
         "anonymous_read": False,  # true: read-only pages without login (trusted LAN only)
+        # Background map. The gateway fetches the tiles itself and keeps them on disk, the
+        # browser only ever talks to the gateway. Empty: no tiles, bundled outlines only.
+        "map_tile_url": "https://tile.meshhessenclient.de/osm/{z}/{x}/{y}.png",
+        "map_tile_url_dark": "https://tile.meshhessenclient.de/dark/{z}/{x}/{y}.png",
+        "map_tile_token_header": "X-MH-Client",  # sent only when DABGW_TILE_TOKEN is set
+        "map_attribution": "© OpenStreetMap-Mitwirkende · Kacheln: MeshHessen",
+        "map_max_zoom": 18,
+        "map_cache_mb": 200,
+        "map_cache_days": 30,
     },
     "replay": {
         "fixtures_dir": "",  # empty: <contracts_dir>/fixtures/replay
@@ -205,6 +214,22 @@ def _http_url(allow_empty: bool) -> Callable[[Any], Any]:
     return check
 
 
+def _tile_url(value: Any) -> str:
+    """Tile address with the placeholders {z}, {x} and {y}; empty switches tiles off."""
+    if not isinstance(value, str) or len(value) > 300:
+        raise ConfigError("Text erwartet")
+    value = value.strip()
+    if not value:
+        return ""
+    if not re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?/[A-Za-z0-9._~/{}@=&?%+-]*$", value):
+        raise ConfigError("Adresse in der Form https://server/pfad/{z}/{x}/{y}.png erwartet")
+    if any(part not in value for part in ("{z}", "{x}", "{y}")):
+        raise ConfigError("die Platzhalter {z}, {x} und {y} müssen vorkommen")
+    if re.search(r"\{(?!z\}|x\}|y\})", value) or value.count("{") != value.count("}"):
+        raise ConfigError("nur die Platzhalter {z}, {x} und {y} sind erlaubt")
+    return value
+
+
 # Settings that may be changed at runtime through the web interface (admin only).
 EDITABLE: dict[str, Callable[[Any], Any]] = {
     "gateway.gateway_id": _text(_GATEWAY_ID, 63),
@@ -233,6 +258,8 @@ EDITABLE: dict[str, Callable[[Any], Any]] = {
     "retention.delivery_log_days": _number(1, 3650, integer=True),
     "retention.min_free_mb": _number(32, 1_000_000, integer=True),
     "ui.timezone": _text(re.compile(r"^[A-Za-z0-9_+/-]{1,64}$"), 64),
+    "ui.map_tile_url": _tile_url,
+    "ui.map_tile_url_dark": _tile_url,
 }
 
 # Changing these needs a decoder restart / retune and briefly interrupts reception.
@@ -377,6 +404,10 @@ class Settings:
     @staticmethod
     def viewer_password() -> str | None:
         return _read_secret("DABGW_VIEWER_PASSWORD")
+
+    @staticmethod
+    def tile_token() -> str | None:
+        return _read_secret("DABGW_TILE_TOKEN")
 
 
 def is_loopback_host(host: str) -> bool:

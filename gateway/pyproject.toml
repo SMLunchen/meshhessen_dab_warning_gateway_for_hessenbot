@@ -17,7 +17,7 @@ dabgw = "dabgw.__main__:main"
 include = ["dabgw*"]
 
 [tool.setuptools.package-data]
-dabgw = ["web/static/*"]
+dabgw = ["web/static/*", "geodata/*"]
 
 [tool.ruff]
 line-length = 120

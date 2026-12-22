@@ -42,6 +42,7 @@ from .outbox import OutboxWorker
 from .pipeline import Pipeline
 from .retention import Retention
 from .telemetry import TelemetrySender
+from .tiles import TileProxy
 from .transport import HEALTH_PATH, HttpTransport, SimulatedBotTransport, Transport
 from .util import redact, rfc3339, rfc3339_ms, sha256_hex
 
@@ -107,6 +108,15 @@ class Runtime:
         if backend == "welle":
             self.adapter = WelleAdapter(self.pipeline, settings, self.pipeline.artifacts)
         self.testbench = TestBench(self)
+        self.tiles = TileProxy(
+            self.data_dir / "tiles",
+            template=lambda style: str(settings.get("ui.map_tile_url_dark" if style == "dark" else "ui.map_tile_url") or ""),
+            token=Settings.tile_token,
+            token_header=lambda: str(settings.get("ui.map_tile_token_header") or ""),
+            cache_mb=lambda: float(settings.get("ui.map_cache_mb")),
+            cache_days=lambda: float(settings.get("ui.map_cache_days")),
+            max_zoom=lambda: int(settings.get("ui.map_max_zoom")),
+        )
         self._tasks: list[asyncio.Task] = []
         self._audit("system", "system", "gateway_started", {"version": __version__, "integrity": self.integrity})
 
@@ -161,6 +171,7 @@ class Runtime:
         if self.adapter is not None:
             await self.adapter.stop()
         await self.aux.close()
+        await self.tiles.close()
         for transport in [self._transport, *self._stale_transports]:
             if transport is not None:
                 with contextlib.suppress(Exception):

@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     event_type TEXT NOT NULL,
     payload TEXT NOT NULL,
     payload_sha256 TEXT NOT NULL,
-    state TEXT NOT NULL,                  -- pending, delivered, dead_letter, conflict
+    state TEXT NOT NULL,                  -- pending, delivered, dead_letter, conflict, set_aside
     attempts INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     delivered_at TEXT,

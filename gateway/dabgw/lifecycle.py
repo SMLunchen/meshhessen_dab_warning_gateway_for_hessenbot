@@ -83,6 +83,7 @@ STATE_LAPSED = "lapsed"
 STATE_DISCARDED = "discarded"
 
 PERSIST_INTERVAL_S = 5.0
+END_REPEAT_WINDOW_S = 30.0  # repetitions of the End form still belong to the alert that ended
 MAX_REVISIONS_PER_INSTANCE = 500
 """Runaway protection: an instance never produces more revisions than this."""
 
@@ -111,6 +112,7 @@ class AlertState:
     last_seen_mono: float
     trigger_at: datetime | None = None
     ended_at: datetime | None = None
+    ended_mono: float | None = None
     end_reason: str | None = None
     published: bool = False
     revision: int = 0
@@ -186,6 +188,10 @@ class AlertLifecycle:
 
         self.last_event_at: datetime | None = None
         self.last_text_at: datetime | None = None
+
+        self._last_end: AlertState | None = None  # receives the repetitions of its End form
+        self._stray_end_logged_mono: float | None = None
+        self._stray_end_count = 0
 
     # ================================================================== queries
 
@@ -430,11 +436,33 @@ class AlertLifecycle:
         if te is None:
             te = self._take_candidate(obs)
         if te is None or te.subchid != obs.subchid:
-            self._event("end_without_instance", {"subchid": obs.subchid})
+            self._on_end_repeated(obs)
             return
         self._touch(te, obs)
         self._te = None
         self._end(te, "end_phase", observed=True)
+        self._last_end = te
+        self._stray_end_logged_mono = None
+
+    def _on_end_repeated(self, obs: Observation) -> None:
+        """The End form is repeated for a while (about 2 s in the field).
+
+        Repetitions belong to the alert that just ended: they are counted with its
+        raw frames and are no event of their own. An End with no alert before it is
+        logged once per minute, not once per frame.
+        """
+        now = self.clock.monotonic()
+        last = self._last_end
+        if last is not None and last.subchid == obs.subchid and last.ended_mono is not None \
+                and now - last.ended_mono <= END_REPEAT_WINDOW_S:
+            self._record_frames(last, obs)
+            last.dirty = True
+            return
+        if self._stray_end_logged_mono is None or now - self._stray_end_logged_mono >= 60.0:
+            self._event("end_without_instance", {"subchid": obs.subchid, "suppressed_since_last": self._stray_end_count})
+            self._stray_end_logged_mono, self._stray_end_count = now, 0
+        else:
+            self._stray_end_count += 1
 
     def _on_heartbeat(self, obs: Observation) -> None:
         """The heartbeat is only sent while no alert is signalled at all."""
@@ -619,10 +647,17 @@ class AlertLifecycle:
         for state in self.active_instances():
             if state.dirty and now - state.persisted_mono >= PERSIST_INTERVAL_S:
                 self._persist(state)
+        last = self._last_end
+        if last is not None:
+            if last.dirty and now - last.persisted_mono >= 1.0:
+                self._persist(last)  # counts of the repeated End form
+            if last.ended_mono is not None and now - last.ended_mono > END_REPEAT_WINDOW_S and not last.dirty:
+                self._last_end = None
 
     def flush(self) -> None:
         """Write pending bookkeeping (shutdown)."""
-        for state in [*self.active_instances(), *self._ended, *self._candidates]:
+        last = [self._last_end] if self._last_end is not None else []
+        for state in [*self.active_instances(), *self._ended, *self._candidates, *last]:
             if state.dirty:
                 self._persist(state)
 
@@ -733,6 +768,7 @@ class AlertLifecycle:
         state.state = STATE_ENDED
         state.phase = "end" if observed else "unknown"
         state.ended_at = self.clock.now()
+        state.ended_mono = self.clock.monotonic()
         state.end_reason = reason
         if not observed:
             state.flags.append("end_not_observed")
@@ -900,6 +936,17 @@ class AlertLifecycle:
 
         outbox_state, outbox_error = store.OUTBOX_PENDING, None
         errors = self.contracts.errors(ENVELOPE, envelope)
+        if errors and envelope.get("reception") is not None:
+            # Reception figures are diagnostics from a third-party decoder. They must never
+            # stand between a warning and the bot: leave them out and say so.
+            without = dict(envelope, reception=None)
+            without["evidence"] = dict(envelope["evidence"], notes=[
+                *envelope["evidence"]["notes"], "reception_omitted: measurement outside the contract range"])
+            if not self.contracts.errors(ENVELOPE, without):
+                log.warning("alert %s: reception block left out of the event: %s", state.alert_id, errors[:2])
+                self._event("reception_omitted", {"errors": [e[:200] for e in errors[:2]]}, state.alert_id)
+                envelope, errors = without, []
+                payload, digest = serialise(envelope)
         if errors:
             # A bug on our side. Keep the record, do not send something the bot must reject.
             outbox_state, outbox_error = store.OUTBOX_DEAD, "local schema validation failed: " + "; ".join(errors[:3])

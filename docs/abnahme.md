@@ -1,7 +1,7 @@
 # Abnahmekriterien D01–D17: Stand
 
-Stand: 22.12.2026, Softwareversion 0.1.0. Automatisierte Tests: `pytest` – 231 Tests, alle
-bestanden (Windows 11, Python 3.11). Auf x86_64 mit Docker wurden zusätzlich ausgeführt:
+Stand: 22.12.2026, Softwareversion 0.1.0. Automatisierte Tests: `pytest` – 261 Tests, alle
+bestanden (Windows 11, Python 3.11); dazu der Browser-Durchlauf `tools/ui_smoke.mjs`. Auf x86_64 mit Docker wurden zusätzlich ausgeführt:
 Build aller drei Images (welle-cli aus dem gepinnten Commit), Start des Dev-Stacks mit
 Replay, Bot-Mock und Processor, sowie Start des gehärteten Produktions-Stacks ohne Stick
 (Gateway und Processor „healthy“, Anmeldung über Secret-Datei, Root-Dateisystem schreibgeschützt,
@@ -15,8 +15,8 @@ ersetzen keinen Live-Nachweis.
 
 | ID | Kriterium | Stand | Beleg / was fehlt |
 |---|---|---|---|
-| D01 | Live-Empfang 5C: Ensemble und ASA-Dienst identifiziert | ⛔ | Kein SDR in der Entwicklung. Anzeige und Erkennung sind implementiert (`test_ensemble_model_from_fic`, `test_alert_end_to_end_through_the_welle_interface` mit simuliertem welle-cli). Am Gerät: Übersicht und RF-Analyse → „Ensemble und Dienste“. |
-| D02 | Normgerechtes ASA-Testsignal / FIC-Fixture | 🟡 | Fixture-Teil ✅: `tests/unit/test_fig015.py`, `test_complete_alert_lifecycle`, `test_test_stage_is_reported_as_test`, `test_alert_set_over_four_figs_is_assembled`, `test_heartbeat_alone_creates_no_warning`. Die Fixtures sind selbst nach der Norm erzeugt – ein **reales** ASA-Testsignal wurde nicht dekodiert. |
+| D01 | Live-Empfang 5C: Ensemble und ASA-Dienst identifiziert | 🟡 | Am 22.12.2026 an einem Pi mit RTL-SDR beobachtet: Ensemble „DR Deutschland“ (`10BC`), Dienst „ASA DE“ (`10C4`, Sub-Channel 1), Heartbeat, SNR 15–20 dB ([offene-punkte.md](offene-punkte.md), „Erster Live-Empfang“). Noch kein förmliches Abnahmeprotokoll. Die beiden Unterbrechungen in diesem Lauf gehen auf einen Tausch des SDR-Sticks zurück. Tests: `test_ensemble_model_from_fic`, `test_alert_end_to_end_through_the_welle_interface`. |
+| D02 | Normgerechtes ASA-Testsignal / FIC-Fixture | 🟡 | Fixture-Teil ✅: `tests/unit/test_fig015.py`, `test_complete_alert_lifecycle`, `test_test_stage_is_reported_as_test`, `test_alert_set_over_four_figs_is_assembled`, `test_heartbeat_alone_creates_no_warning`. Am 22.12.2026 wurde die reale Dauer-Aussendung von „ASA DE“ dekodiert (Pre-trigger, Trigger, Sustain, End; Stage 0, Location Codes in Paris) – 33 Instanzen, jede korrekt als eine Meldung erfasst. Ein reales Signal mit Stage 7 (Test) oder mit Text wurde noch nicht beobachtet. |
 | D03 | Mehrfach-FIG / Reboots / IId-Wiederverwendung | ✅ | `test_repeated_figs_do_not_create_revisions`, `test_incident_id_reuse_creates_new_instance`, `test_restart_during_alert_continues_the_instance`, `test_restart_after_long_gap_does_not_merge`, `test_new_trigger_without_end_supersedes_running_alert` |
 | D04 | Warntext fehlt / kommt später | ✅ | `test_text_missing_then_later`, `test_signal_without_any_text_stays_textless`, `test_programme_label_from_before_the_alert_is_not_warning_text`, `test_multi_label_text_is_assembled_in_order` |
 | D05 | Endphase, RF-Verlust, echte Entwarnung | 🟡 | Endphase und RF-Verlust ✅: `test_end_phase_is_not_an_all_clear`, `test_reception_loss_creates_no_event_and_keeps_alert_open`, `test_heartbeat_after_reception_gap_ends_with_inferred_end`, `test_fic_gap_is_reported_as_unknown_reception_and_recovers`. **Echte Entwarnung:** bewusst nicht automatisiert; `warning.all_clear` wird nie erzeugt (siehe offene-punkte.md Nr. 3). |

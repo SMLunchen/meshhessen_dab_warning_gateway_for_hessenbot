@@ -79,6 +79,7 @@ services:
       DABGW_BOT_TOKEN_FILE: /run/secrets/bot_token
       DABGW_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
       DABGW_VIEWER_PASSWORD_FILE: /run/secrets/viewer_password
+      DABGW_TILE_TOKEN: ${TILE_TOKEN:-} # only if the map tile server asks for a token
     # Hessenbot on this same device: reachable as http://host.docker.internal:<port>.
     # (127.0.0.1 inside the container is the container itself, not the Pi.)
     extra_hosts:

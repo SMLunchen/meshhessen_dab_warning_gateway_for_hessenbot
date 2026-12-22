@@ -13,6 +13,7 @@ OUTBOX_PENDING = "pending"
 OUTBOX_DELIVERED = "delivered"
 OUTBOX_DEAD = "dead_letter"
 OUTBOX_CONFLICT = "conflict"
+OUTBOX_SET_ASIDE = "set_aside"  # a dead letter or conflict the operator has dealt with; kept, never sent
 
 JOB_PENDING = "pending"
 JOB_RUNNING = "running"
@@ -143,7 +144,7 @@ def audit(conn: sqlite3.Connection, at: str, actor: str, role: str, action: str,
 
 
 def outbox_counts(db: Database) -> dict[str, int]:
-    counts = {OUTBOX_PENDING: 0, OUTBOX_DELIVERED: 0, OUTBOX_DEAD: 0, OUTBOX_CONFLICT: 0}
+    counts = {OUTBOX_PENDING: 0, OUTBOX_DELIVERED: 0, OUTBOX_DEAD: 0, OUTBOX_CONFLICT: 0, OUTBOX_SET_ASIDE: 0}
     for row in db.query("SELECT state, COUNT(*) AS n FROM outbox GROUP BY state"):
         counts[row["state"]] = row["n"]
     return counts

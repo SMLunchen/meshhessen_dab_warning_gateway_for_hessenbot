@@ -4,7 +4,8 @@
 (function () {
 "use strict";
 
-const { lineChart, lockStrip, areaMap, fmtNumber, hideTooltip } = window.DabCharts;
+const { lineChart, lockStrip, fmtNumber, hideTooltip } = window.DabCharts;
+const { areaMap } = window.DabMap;
 const root = document.getElementById("view");
 const state = { ns: "live", session: null, tz: "Europe/Berlin", cleanup: [] };
 
@@ -129,6 +130,36 @@ function errorNote(error) { return h("p", { class: "note bad", text: `Fehler: ${
 const isAdmin = () => state.session && state.session.role === "admin";
 const nsQuery = () => `ns=${state.ns}`;
 
+// ---------------------------------------------------------------- areas in plain language
+
+const fmtKm = (value) => fmtNumber(value, value < 10 ? 1 : 0);
+function areaSize(area) {
+  if (!area) return null;
+  return `ca. ${fmtKm(area.width_km)} × ${fmtKm(area.height_km)} km${area.cells > 1 ? ` · ${area.cells} Zellen` : ""}`;
+}
+function relevanceText(relevance, regionName, area) {
+  if (relevance === "intersects") return `berührt ${regionName}`;
+  if (relevance === "outside") {
+    const far = area && area.region_distance_km ? ` (ca. ${fmtNumber(area.region_distance_km, 0)} km entfernt)` : "";
+    return `außerhalb von ${regionName}${far}`;
+  }
+  if (relevance === "ensemble") return "gesamtes Sendegebiet, kein bestimmter Ort";
+  return "unbekannt";
+}
+// What an operator reads first: where is it? The location codes stay available as detail.
+function areaLabel(area, scope) {
+  if (area && area.label) return area.label;
+  if (area) return `${area.center.lat.toFixed(3)}° N, ${area.center.lon.toFixed(3)}° O`;
+  if (scope === "ensemble") return "gesamtes Sendegebiet";
+  return "Gebiet nicht empfangen";
+}
+// Maps are Leaflet instances and have to be torn down when the page goes away.
+async function showMap(container, options) {
+  const handle = await areaMap(container, options);
+  if (handle) state.cleanup.push(() => handle.remove());
+  return handle;
+}
+
 // Each page renders into its own container. A page that is still loading when the user
 // clicks another tab keeps writing into its (now detached) container and can neither mix
 // its content into the new page nor leave a timer behind.
@@ -142,6 +173,7 @@ const TEST_LABEL = { test: "Test", actual: "Live-Signalisierung", unknown: "unbe
 const PHASE_LABEL = { pre_trigger: "Pre-trigger", trigger: "Trigger", sustain: "Sustain", end: "End", unknown: "unbekannt" };
 const CONTENT_LABEL = { absent: "kein Text", partial: "Text unvollständig", complete: "Text vollständig", unknown: "Text, Vollständigkeit unbekannt" };
 const RELEVANCE_LABEL = { intersects: "berührt Region", outside: "außerhalb", ensemble: "gesamtes Ensemble", unknown: "unbekannt" };
+const AREA_STATUS_LABEL = { known: "vollständig empfangen", partial: "unvollständig empfangen", unknown: "nicht empfangen" };
 const STATE_LABEL = { active: "aktiv", pre_trigger: "Pre-trigger", ended: "Aussendung beendet", lapsed: "Ende nicht beobachtet", discarded: "verworfen" };
 const STAGES = ["Level 1 Start", "Level 1 Update", "Level 1 Repeat", "Level 1 Critical", "Level 2 Start", "Level 2 Update", "Level 2 Repeat", "Test"];
 
@@ -228,7 +260,9 @@ async function pageDashboard(view) {
         `${r.fib_crc_failed} fehlerhaft von ${r.fib_ok + r.fib_crc_failed} FIB in ${r.fib_window_s} s`),
       tile("Gültige FIB pro Sekunde", r.fib_window_s ? fmtNumber(r.fib_ok / r.fib_window_s, 0) : "nicht verfügbar", "Sollwert im Mode I: 125"),
       tile("Frequenzkorrektur", na(r.backend.frequency_offset_hz, "Hz", 0), staleNote.trim()),
-      tile("Gain", na(r.backend.gain_db, "dB"), `Einstellung: ${s.settings.gain === "auto" ? "automatisch" : "Stufe " + s.settings.gain}`),
+      tile("Gain", na(r.backend.gain_db, "dB"), (r.backend.implausible || []).some((x) => x.startsWith("gain_db"))
+        ? `Decoder meldet unplausiblen Wert (${(r.backend.implausible.find((x) => x.startsWith("gain_db")) || "").split("=")[1]}); nicht übernommen`
+        : `Einstellung: ${s.settings.gain === "auto" ? "automatisch" : "Stufe " + s.settings.gain}`),
     );
 
     const sys = s.system.values || {};
@@ -421,10 +455,10 @@ async function pageAlerts(view) {
         { title: "Phase", render: (a) => `${PHASE_LABEL[a.phase] || a.phase} · ${STATE_LABEL[a.state] || a.state}` },
         { title: "Stage / IId", render: (a) => (a.stage_raw === null ? "nicht empfangen" : `${STAGES[a.stage_raw]} · IId ${a.incident_id}`) },
         { title: "Test / Live", render: alertBadges },
-        { title: "Gebiet", render: (a) => `${RELEVANCE_LABEL[a.relevance] || a.relevance}${a.location_codes ? ` · ${a.location_codes} Codes` : ""}` },
+        { title: "Gebiet", render: (a) => h("div", {}, h("div", { text: areaLabel(a.area, a.area_scope) }), h("div", { class: "muted", text: relevanceText(a.relevance, data.region_name || "Region", a.area) })) },
         { title: "Inhalt", render: (a) => CONTENT_LABEL[a.content_status] || a.content_status },
         { title: "Text", render: (a) => (a.original_text ? a.original_text.slice(0, 90) + (a.original_text.length > 90 ? " …" : "") : "") },
-        { title: "Übergabe", render: (a) => `${a.delivered} ok${a.pending ? `, ${a.pending} offen` : ""}${a.failed ? `, ${a.failed} Fehler` : ""}` },
+        { title: "Übergabe", render: (a) => `${a.delivered} ok${a.pending ? `, ${a.pending} offen` : ""}${a.failed ? `, ${a.failed} Fehler` : ""}${a.set_aside ? `, ${a.set_aside} abgelegt` : ""}` },
         { title: "AUX", render: (a) => a.processor_state || "" },
       ], data.items, (a) => { location.hash = `#/alerts/${a.alert_id}`; }));
     } catch (error) { setChildren(result, errorNote(error)); }
@@ -473,6 +507,7 @@ async function pageAlert(view, alertId) {
     add(view, h("p", { class: "note", text: "Verweis auf einen Alarm in einem anderen Ensemble. Der zugehörige Warntext wurde nicht empfangen; das Ende ist hier nicht beobachtbar." }));
   }
   const area = env ? env.warning.area : null;
+  const hasCells = !!(area && area.geometry);
   const mapBox = h("div");
   add(view, h("div", { class: "grid wide" },
     h("div", { class: "card" }, h("h2", { text: "Originaltext" }),
@@ -489,13 +524,20 @@ async function pageAlert(view, alertId) {
       ["Revisionen", String(i.current_revision)],
     ])),
     h("div", { class: "card chart" }, h("h2", { text: "Warngebiet" }),
-      kv([["Umfang", area ? { ensemble: "gesamtes Versorgungsgebiet des Ensembles (ohne Location Codes signalisiert)", coded: "über Location Codes signalisiert", unknown: "unbekannt (nicht empfangen)" }[area.scope] : null],
-        ["Kenntnisstand", area ? area.status : null], [`Bezug zu ${region.name}`, RELEVANCE_LABEL[i.relevance]]]),
+      h("p", { class: "area-title", text: areaLabel(i.area, area ? area.scope : null) }),
+      kv([
+        ["Lage", i.area ? i.area.detail : (area && area.scope === "ensemble" ? "Ohne Standortcodes signalisiert: gilt für das gesamte Versorgungsgebiet des Ensembles." : null)],
+        ["Größe", areaSize(i.area)],
+        [`Bezug zu ${region.name}`, relevanceText(i.relevance, region.name, i.area)],
+        ["Empfang der Gebietsangabe", area ? AREA_STATUS_LABEL[area.status] || area.status : null],
+      ]),
       mapBox,
-      h("div", { class: "legend" }, h("span", {}, h("i", { class: "cell" }), "signalisierte Zellen"), h("span", {}, h("i", { class: "ref" }), ` ${region.name} (Umriss)`)),
-      area && area.location_codes.length ? h("details", {}, h("summary", { text: `${area.location_codes.length} Location Codes` }), h("pre", { text: area.location_codes.join("  ") })) : null),
+      hasCells ? h("div", { class: "legend" }, h("span", {}, h("i", { class: "cell" }), "signalisiertes Gebiet"), h("span", {}, h("i", { class: "ref" }), ` ${region.name} (Umriss)`)) : null,
+      area && area.location_codes.length ? h("details", {}, h("summary", { text: `Technische Angaben (${area.location_codes.length} Standortcodes)` }),
+        h("pre", { text: area.location_codes.join("  ") }), i.area ? h("p", { class: "muted", text: i.area.basis }) : null) : null),
   ));
-  areaMap(mapBox, area && area.geometry, region);
+  if (hasCells) showMap(mapBox, { geometry: area.geometry, label: i.area ? i.area.label : null });
+  else add(mapBox, h("p", { class: "note", text: "Keine Gebietsgeometrie vorhanden - es wird keine Fläche dargestellt." }));
 
   if (d.reception.length) {
     const box = h("div");
@@ -587,10 +629,17 @@ async function pageDelivery(view) {
     try {
       const data = await api(`/api/ui/outbox?${nsQuery()}`);
       const w = data.worker || {};
+      const open = (w.dead_letter ?? 0) + (w.conflict ?? 0);
       setChildren(box, 
         h("div", { class: "grid" },
           tile("Zustand", w.state || "nicht aktiv", w.detail || "", true), tile("Ausstehend", String(w.pending ?? 0), w.oldest_pending_at ? `älteste seit ${fmtTime(w.oldest_pending_at)}` : ""),
-          tile("Übergeben", String(w.delivered ?? 0), w.last_success_at ? `zuletzt ${ageText(w.last_success_at)}` : ""), tile("Abgelehnt / Konflikt", `${w.dead_letter ?? 0} / ${w.conflict ?? 0}`, "bleiben zur Klärung erhalten")),
+          tile("Übergeben", String(w.delivered ?? 0), w.last_success_at ? `zuletzt ${ageText(w.last_success_at)}` : ""), tile("Abgelehnt / Konflikt", `${w.dead_letter ?? 0} / ${w.conflict ?? 0}`, w.set_aside ? `${w.set_aside} als erledigt abgelegt` : "bleiben zur Klärung erhalten")),
+        open && isAdmin() && state.ns === "live" ? h("p", { class: "row" },
+          h("button", { type: "button", text: `Alle ${open} abgelehnten als erledigt ablegen`, onclick: async () => {
+            if (!confirm(`${open} abgelehnte Ereignisse als erledigt ablegen? Sie bleiben gespeichert, werden aber nicht mehr übergeben.`)) return;
+            try { await api("/api/ui/outbox/set-aside", { method: "POST", body: {} }); load(); } catch (error) { alert(error.message); }
+          } }),
+          h("span", { class: "muted", text: "Abgelegte Ereignisse bleiben gespeichert und werden nicht mehr an den Bot übergeben." })) : null,
         h("p", { class: "note", text: "Reihenfolge je Warninstanz bleibt erhalten. Eine nachgelieferte alte Warnung erhält dadurch keine neue Gültigkeit; Alter und Modus bewertet der Bot." }),
         h("div", { class: "card" }, table([
           { title: "Nr", key: "seq", num: true }, { title: "Erzeugt", render: (o) => fmtTime(o.created_at) },
@@ -598,7 +647,9 @@ async function pageDelivery(view) {
           { title: "Ereignis", key: "event_type" }, { title: "Zustand", key: "state" }, { title: "Versuche", key: "attempts", num: true },
           { title: "HTTP", key: "last_http_status", num: true }, { title: "Bytes", key: "bytes", num: true }, { title: "Fehler", key: "last_error" },
           { title: "", render: (o) => ((o.state === "dead_letter" || o.state === "conflict") && isAdmin() && state.ns === "live"
-            ? h("button", { type: "button", text: "erneut einreihen", onclick: async () => { try { await api(`/api/ui/outbox/${o.event_id}/requeue`, { method: "POST", body: {} }); load(); } catch (error) { alert(error.message); } } }) : "") },
+            ? h("span", { class: "row" },
+              h("button", { type: "button", text: "erneut einreihen", onclick: async () => { try { await api(`/api/ui/outbox/${o.event_id}/requeue`, { method: "POST", body: {} }); load(); } catch (error) { alert(error.message); } } }),
+              h("button", { type: "button", text: "ablegen", title: "Als erledigt ablegen: bleibt gespeichert, wird nicht übergeben", onclick: async () => { try { await api("/api/ui/outbox/set-aside", { method: "POST", body: { event_id: o.event_id } }); load(); } catch (error) { alert(error.message); } } })) : "") },
         ], data.items)));
     } catch (error) { setChildren(box, errorNote(error)); }
   }
@@ -704,31 +755,54 @@ async function pageTest(view) {
   every(view, 2000, load);
 }
 
-// ---------------------------------------------------------------- location code tool
+// ---------------------------------------------------------------- place, coordinates or code on the map
 
 async function pageTools(view) {
-  const code = h("input", { type: "text", placeholder: "Z1:92C oder 2366-7443-8484" });
-  const lat = h("input", { type: "number", step: "any", placeholder: "Breite, z. B. 50.11" });
-  const lon = h("input", { type: "number", step: "any", placeholder: "Länge, z. B. 8.68" });
+  const region = await api("/api/ui/region");
+  const query = h("input", { type: "search", class: "wide", placeholder: "Ort, Koordinaten oder Standortcode", "aria-label": "Ort, Koordinaten oder Standortcode" });
   const out = h("div");
-  add(view, h("h1", { text: "DAB-Standortcode (ETSI TS 104 089, Anhang A und F)" }),
-    h("form", { class: "filters", onsubmit: async (e) => {
-      e.preventDefault();
-      const params = new URLSearchParams();
-      if (code.value.trim()) params.set("code", code.value.trim());
-      else { params.set("lat", lat.value); params.set("lon", lon.value); }
-      try {
-        const [r, region] = await Promise.all([api(`/api/ui/location?${params}`), api("/api/ui/region")]);
-        const mapBox = h("div");
-        setChildren(out, h("div", { class: "card chart" }, kv([
-          ["Code", r.code], ["Eingabeformat (Anhang A)", r.presentation || "nur für sechsstellige Codes"],
-          ["Zellen", r.cells.map((c) => `${c.lat_s.toFixed(5)}° bis ${c.lat_n.toFixed(5)}° N, ${c.lon_w.toFixed(5)}° bis ${c.lon_e.toFixed(5)}° O`).join(" | ")],
-          [`Bezug zu ${region.name}`, RELEVANCE_LABEL[r.relevance]],
-        ]), mapBox, h("div", { class: "legend" }, h("span", {}, h("i", { class: "cell" }), "Zelle des Codes"), h("span", {}, h("i", { class: "ref" }), ` ${region.name} (Umriss)`))));
-        areaMap(mapBox, r.geometry, region);
-      } catch (error) { setChildren(out, errorNote(error)); }
-    } }, h("label", {}, "Location Code", code), h("label", {}, "oder Breite", lat), h("label", {}, "Länge", lon), h("button", { type: "submit", class: "primary", text: "Umrechnen" })),
-    h("p", { class: "muted", text: "Die Umrechnung läuft vollständig offline. Die Karte zeigt nur Zellen und den Umriss der konfigurierten Region, keine Hintergrundkarte." }), out);
+  const mapBox = h("div");
+  let current = null;
+
+  async function draw(result, keepView) {
+    const view0 = keepView && current ? { center: current.map.getCenter(), zoom: current.map.getZoom() } : null;
+    if (current) current.remove();
+    current = await showMap(mapBox, { geometry: result && result.geometry, point: result && result.point, tall: true, view: view0, onPick: (lat, lon) => lookup({ lat: lat.toFixed(5), lon: lon.toFixed(5) }, true) });
+  }
+
+  async function lookup(params, keepView) {
+    try {
+      const r = await api(`/api/ui/location?${new URLSearchParams(params)}`);
+      const cell = r.cells[0];
+      const typed = r.kind === "place" && r.place ? `${r.place.name}${r.place.state ? ", " + r.place.state : ""}` : null;
+      setChildren(out, h("div", { class: "card" },
+        h("p", { class: "area-title", text: typed || areaLabel(r.area, "coded") }),
+        kv([
+          typed ? ["Ortsmitte laut Ortsliste", `${fmtNumber(r.place.lat, 4)}° N, ${fmtNumber(r.place.lon, 4)}° O`] : ["Lage", r.area ? r.area.detail : null],
+          [`Bezug zu ${region.name}`, relevanceText(r.relevance, region.name, r.area)],
+          [r.kind === "code" ? "Größe des Gebiets" : "Zelle an dieser Stelle", areaSize(r.area)],
+        ]),
+        r.alternatives.length ? h("p", { class: "row" }, h("span", { class: "muted", text: "Anderer Ort gemeint?" }),
+          r.alternatives.map((p) => h("button", { type: "button", class: "link", text: `${p.name}${p.state ? " (" + p.state + ")" : p.country !== "DE" ? " (" + p.country + ")" : ""}`,
+            onclick: () => lookup({ lat: p.lat, lon: p.lon }) }))) : null,
+        h("details", {}, h("summary", { text: "Technische Angaben" }), kv([
+          ["Standortcode", r.code],
+          ["Eingabeformat für Empfänger (Anhang A)", r.presentation || "nur für sechsstellige Codes"],
+          ["Zellgrenzen", `${cell.lat_s.toFixed(5)}° bis ${cell.lat_n.toFixed(5)}° N, ${cell.lon_w.toFixed(5)}° bis ${cell.lon_e.toFixed(5)}° O`],
+          ["Grundlage", r.area ? r.area.basis : null],
+        ]))));
+      await draw(r, keepView);
+    } catch (error) { setChildren(out, errorNote(error)); }
+  }
+
+  add(view, h("h1", { text: "Karte und Standort" }),
+    h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); if (query.value.trim()) lookup({ q: query.value.trim() }); } },
+      query, h("button", { type: "submit", class: "primary", text: "Anzeigen" })),
+    h("p", { class: "muted", text: "Zum Beispiel: Kassel · 50.11, 8.68 · Z1:87BDAB · 1252-8477-6411. Ein Klick in die Karte zeigt die Zelle an dieser Stelle. Standortcodes werden dabei automatisch übersetzt." }),
+    out,
+    h("div", { class: "card chart" }, mapBox,
+      h("div", { class: "legend" }, h("span", {}, h("i", { class: "cell" }), "Zelle bzw. Gebiet"), h("span", {}, h("i", { class: "ref" }), ` ${region.name} (Umriss)`))));
+  await draw(null, false);
 }
 
 // ---------------------------------------------------------------- settings
@@ -745,6 +819,7 @@ const SETTING_LABELS = {
   "retention.alerts_days": "Warnungen aufbewahren (Tage)", "retention.decoder_events_days": "Decoder-Ereignisse (Tage)",
   "retention.rf_detail_days": "RF-Detailwerte (Tage)", "retention.rf_rollup_days": "RF-Minutenwerte (Tage)",
   "retention.delivery_log_days": "Zustellprotokoll (Tage)", "retention.min_free_mb": "Mindestens frei MB", "ui.timezone": "Zeitzone der Anzeige",
+  "ui.map_tile_url": "Kartenkacheln hell (…/{z}/{x}/{y}.png, leer = nur Umrisse)", "ui.map_tile_url_dark": "Kartenkacheln dunkel (leer = wie hell)",
 };
 
 async function pageSettings(view) {
@@ -854,7 +929,7 @@ async function route() {
   const liveOnly = ["dashboard", "rf", "tools", "settings"].includes(name);
   document.getElementById("test-banner").hidden = state.ns !== "test" || liveOnly;
   document.body.classList.toggle("ns-test", state.ns === "test" && !liveOnly);
-  if (state.ns === "test" && liveOnly) {
+  if (state.ns === "test" && liveOnly && name !== "tools") {
     add(view, h("p", { class: "note", text: "Diese Seite zeigt immer den Live-Empfänger. Der Test-Datenbestand betrifft Warnungen, Rohereignisse, Übergabe und AUX-Processor." }));
   }
   try {
