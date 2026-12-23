@@ -262,8 +262,12 @@ tr.clickable:hover td { background: var(--wash); }
 .kv dd ul { margin: 0; padding: 0; list-style: none; }
 .card > .kv:not(:last-child) { margin-bottom: 12px; }
 /* Settings: label left, field right, the field as wide as its content needs. */
-.kv.form { grid-template-columns: minmax(180px, 340px) minmax(0, 560px); gap: 10px 16px; align-items: center; }
+.kv.form { grid-template-columns: minmax(240px, 560px) minmax(0, 440px); gap: 16px 28px; align-items: start; }
 .kv.form input:not([type="checkbox"]), .kv.form select { width: 100%; }
+.kv.form dt label { color: var(--text); font-weight: 600; }
+.kv.form dt code { color: var(--text); }
+.kv.form dd { padding-top: 1px; }
+.help { color: var(--text-2); font-size: 12.5px; line-height: 1.45; margin-top: 3px; font-weight: 400; }
 .savebar {
   position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
   margin: 0 0 14px; padding: 10px 16px; background: var(--surface); border: 1px solid var(--border);
@@ -404,6 +408,12 @@ audio { height: 34px; max-width: 100%; vertical-align: middle; }
   width: 150px; height: 8px; border-radius: 4px; border: 1px solid var(--grid);
   background: linear-gradient(90deg, var(--heat-0), var(--heat-1), var(--heat-2), var(--heat-3), var(--heat-4), var(--heat-5));
 }
+.signal .row > h3 { margin: 6px 0; }
+.signal .segmented .seg { min-height: 26px; padding: 2px 10px; font-size: 12.5px; }
+/* Transmitters: identification raster on the left, map on the right. */
+.sites { display: grid; grid-template-columns: minmax(0, 470px) minmax(0, 1fr); gap: 10px 28px; align-items: start; margin-bottom: 10px; }
+.sites .map { height: 400px; margin-bottom: 4px; }
+.sites .note { margin: 0 0 8px; }
 /* Room for six paths at all times, so the page below does not move when one comes or goes. */
 .paths { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 28px; margin-top: 8px; min-height: 218px; align-content: start; }
 .paths table { width: auto; min-width: min(100%, 420px); }
@@ -438,7 +448,7 @@ input.wide { min-width: min(420px, 100%); flex: 1 1 320px; }
   .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 980px) {
-  .panels, .detail, .signal, .paths { grid-template-columns: minmax(0, 1fr); }
+  .panels, .detail, .signal, .paths, .sites { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
   .top { padding: 10px 12px; }

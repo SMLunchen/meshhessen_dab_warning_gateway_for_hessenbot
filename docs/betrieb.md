@@ -177,7 +177,10 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
   *Spektrum und Wasserfall* zeigen die 2,048 MHz um die Kanalmitte; der DAB-Block ist der
   1,536 MHz breite Sockel. Die Zahl darunter sagt, wie weit er über dem Rauschen daneben
   steht – zum Ausrichten der Antenne die schnellste Rückmeldung. Ein schmaler Strich im
-  Wasserfall, der nicht zum Block gehört, ist ein Störer.
+  Wasserfall, der nicht zum Block gehört, ist ein Störer. Damit der Wasserfall beim Öffnen
+  der Seite schon eine Vorgeschichte hat, hebt das Gateway alle fünf Sekunden ein Spektrum
+  auf (eine Stunde, nur im Arbeitsspeicher; `decoder.signal_history_step_s`, 0 schaltet das
+  ab). Umschaltbar sind zehn Minuten und eine Stunde.
   *Impulsantwort:* Jede Spitze ist ein Weg, auf dem dasselbe Signal eintrifft – ein Sender
   des Gleichwellennetzes oder eine Reflexion –, aufgetragen über dem Laufzeitunterschied zum
   stärksten. Wege innerhalb des Schutzintervalls (74 km bzw. 246 µs nach dem ersten) helfen
@@ -186,6 +189,22 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
   Scheibe ist Rauschen (Streuung 26°).
   Alle Pegel sind relativ; ein RTL-SDR ist nicht kalibriert. Die Momentaufnahme lässt sich
   als JSON herunterladen.
+- **Sender benennen (RF-Analyse → „Sender des Gleichwellennetzes“):** Jeder Sender schickt
+  im Nullsymbol eine Kennung mit (TII: Haupt- und Unterkennung, angezeigt als `12/03`). Das
+  Raster zeigt, welche Kennungen ankommen; erkannt werden auf diesem Weg nur die stärksten
+  Sender (bis etwa 8 dB unter dem stärksten), und die Auswertung braucht rund eine Minute.
+  Namen gibt es mit einer **Senderliste**: `config/transmitters.example.csv` nach
+  `config/transmitters.csv` kopieren und die eigenen Sender eintragen (Kennung, Name, Breite,
+  Länge; optional Leistung und Verzögerung). Das Gateway liefert keine Liste mit; es liest
+  die Datei neu, sobald sie sich ändert. Ist zusätzlich der **Standort der Antenne**
+  eingetragen (Einstellungen → Standort), kommen Entfernung, Richtung und eine Karte dazu,
+  und die Wege der Impulsantwort werden den Sendern zugeordnet: Alle Sender strahlen
+  dasselbe Signal gleichzeitig ab, also zeigen sich die Unterschiede in der Entfernung als
+  Unterschiede in der Laufzeit. Das klappt auch für Sender, deren Kennung zu schwach ist –
+  aber nur, wenn die Liste stimmt und die Sender ohne eigene Verzögerung laufen (oder diese
+  in der Spalte `delay_us` steht). Eine Reflexion ist ein Weg ohne Sender. Der Standort
+  bleibt im Gateway: Er steht in keinem Ereignis, keiner Zustandsmeldung, keinem Export und
+  nicht im Audit-Protokoll.
 - **Karte und Ortsangaben:** Warngebiete werden im Klartext angezeigt („Raum Kassel
   (Hessen)“); die Übersetzung der Standortcodes läuft offline aus einer mitgelieferten
   Ortsliste. Den Kartenhintergrund holt das **Gateway** vom Kachel-Server

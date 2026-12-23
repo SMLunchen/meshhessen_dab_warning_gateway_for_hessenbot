@@ -22,6 +22,11 @@ service_label = "ASA DE"          # [UI] label of the service to monitor continu
 mux_poll_s = 1.0
 journaline = "auto"               # auto | off (needs a backend with /journaline.json)
 http_timeout_s = 5.0
+signal_history_step_s = 5.0       # one spectrum every so many seconds for the waterfall's past; 0: only while somebody looks
+
+[receiver]
+location = ""                     # [UI] where the antenna stands, "latitude, longitude"; stays inside the gateway
+transmitters_file = "/config/transmitters.csv"   # list of transmitters, see config/transmitters.example.csv
 
 [asa]
 confirmations = 2                 # identical observations before an alert is opened (CRC-16 only!)

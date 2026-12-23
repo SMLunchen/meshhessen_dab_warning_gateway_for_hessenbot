@@ -1,0 +1,31 @@
+# Sender des empfangenen Ensembles - Vorlage.
+#
+# Kopieren nach config/transmitters.csv (so heisst die Datei in der Voreinstellung
+# receiver.transmitters_file = "/config/transmitters.csv") und die Zeilen durch die Sender
+# ersetzen, die am eigenen Standort in Frage kommen. Das Gateway liest die Datei neu, sobald
+# sie sich aendert; ein Neustart ist nicht noetig.
+#
+# Wozu: Die RF-Analyse liest aus dem Signal, welche Sender sich melden (TII: Hauptkennung und
+# Unterkennung, angezeigt als "12/03"). Mit dieser Liste bekommt eine Kennung einen Namen.
+# Ist ausserdem der Standort der Antenne eingestellt (Einstellungen -> Standort), kommen
+# Entfernung, Richtung, eine Karte und die Zuordnung der Empfangswege dazu.
+#
+# Woher die Angaben: Das Gateway liefert keine Senderliste mit. Die Kennungen, die am
+# eigenen Standort ankommen, zeigt die RF-Analyse; welche Standorte dazu gehoeren, steht in
+# den Senderlisten der Netzbetreiber und in Sendertabellen fuer DAB+.
+#
+# Spalten (Trennzeichen ; oder ,):
+#   main      TII-Hauptkennung, 0 bis 69
+#   sub       TII-Unterkennung, 1 bis 23
+#   name      Name des Standorts, frei
+#   lat, lon  Breite und Laenge des Mastes in Dezimalgrad (Punkt oder Komma)
+#   erp_kw    Strahlungsleistung in kW, nur zur Anzeige, darf leer sein
+#   delay_us  Verzoegerung, mit der dieser Sender im Netz betrieben wird, in Mikrosekunden;
+#             leer = 0. Ohne diese Angabe kann die Zuordnung der Wege um den entsprechenden
+#             Weg (0,3 km je Mikrosekunde) danebenliegen.
+#
+# Die drei Zeilen unten sind erfundene Beispiele und gehoeren zu keinem echten Netz.
+main;sub;name;lat;lon;erp_kw;delay_us
+12;3;Beispielberg;50.2000;8.4500;10;0
+12;5;Musterturm;50.1200;8.6500;5;0
+40;7;Nachbarhoehe;49.9000;9.3000;4;20

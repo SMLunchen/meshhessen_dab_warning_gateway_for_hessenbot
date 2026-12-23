@@ -30,7 +30,7 @@ from . import __version__, store
 from .auxproc import AuxWorker, build_constraints, build_request, validate_response
 from .botmock.core import BotIngest
 from .clock import Clock, DeterministicIds, IdGenerator, VirtualClock
-from .config import RECEPTION_AFFECTING, ConfigError, Settings, bot_url_security
+from .config import PRIVATE, RECEPTION_AFFECTING, ConfigError, Settings, bot_url_security
 from .contracts import PROCESSOR_REQUEST, Contracts, load_contracts
 from .db import Database, open_gateway_db, open_metrics_db
 from .decoder.replay import Fixture, FixtureError, apply_event, load_fixture, parse_fixture, timeline
@@ -300,7 +300,8 @@ class Runtime:
                 store.save_override(conn, key, value, now, actor)
             store.audit(
                 conn, now, actor, role, "settings_changed",
-                {k: {"old": before.get(k), "new": v} for k, v in changed.items()}, remote,
+                {k: ({"old": "(nicht protokolliert)", "new": "(nicht protokolliert)"} if k in PRIVATE
+                     else {"old": before.get(k), "new": v}) for k, v in changed.items()}, remote,
             )  # fmt: skip
         for key, value in changed.items():
             self.settings.set_override(key, value)

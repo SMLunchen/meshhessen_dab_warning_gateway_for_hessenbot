@@ -43,7 +43,9 @@ function boundsOf(rings) {
 
 /* options: geometry (GeoJSON of the cells), label (plain-language name of that area, shown
  * next to the dot that marks a small area), point ({lat, lon}), tall (bool), onPick(lat, lon),
- * view ({center, zoom}: keep this view instead of zooming to the cells) */
+ * view ({center, zoom}: keep this view instead of zooming to the cells),
+ * sites ({receiver: {lat, lon}, transmitters: [{name, lat, lon, heard}]}: the antenna and the
+ * transmitters around it; can be replaced later with setSites of the returned handle) */
 async function areaMap(container, options) {
   const opts = options || {};
   container.textContent = "";
@@ -111,7 +113,7 @@ async function areaMap(container, options) {
       ? "Für diesen Ausschnitt liegt kein Kartenhintergrund vor. Gezeigt werden mitgelieferte Umrisse und Ortsnamen."
       : "Kein Kartenhintergrund eingerichtet. Gezeigt werden mitgelieferte Umrisse und Ortsnamen.");
     if (withTiles) { labels.clearLayers(); return; }
-    if (run <= 2 && !adjusted && cellBounds && !opts.view && zoom > 10) {
+    if (run <= 2 && !adjusted && cellBounds && !opts.view && !siteBounds && zoom > 10) {
       // Outlines carry far less detail than tiles: start further out, where towns give context.
       adjusted = true;
       map.fitBounds(cellBounds, { padding: [48, 48], maxZoom: 10 });
@@ -190,12 +192,48 @@ async function areaMap(container, options) {
     L.circleMarker([opts.point.lat, opts.point.lon], { radius: 4, color: colour.page, weight: 2, fillColor: cssVar("--text"), fillOpacity: 1, interactive: false }).addTo(map);
   }
 
+  // The antenna and the transmitters of the network. A transmitter that is received is told
+  // from the others by more than colour: larger dot, solid thick line, bold name.
+  const siteLayer = L.layerGroup().addTo(map);
+  let siteBounds = null;
+  function drawSites(sites) {
+    siteLayer.clearLayers();
+    siteBounds = null;
+    if (!sites) return;
+    const here = sites.receiver ? [sites.receiver.lat, sites.receiver.lon] : null;
+    const points = here ? [here] : [];
+    // Names go to the side that points away from the antenna, so they do not pile up on it.
+    const named = (name, className, at) => {
+      const span = document.createElement("span");
+      span.textContent = name;
+      const left = here && at && at[1] < here[1];
+      return [span, { permanent: true, direction: left ? "left" : "right", offset: [left ? -8 : 8, 0], className }];
+    };
+    for (const t of sites.transmitters || []) {
+      const at = [t.lat, t.lon];
+      points.push(at);
+      if (here) {
+        L.polyline([here, at], { color: t.heard ? colour.cell : colour.line, weight: t.heard ? 2.5 : 1, dashArray: t.heard ? null : "4 6", interactive: false }).addTo(siteLayer);
+      }
+      L.circleMarker(at, { radius: t.heard ? 7 : 4.5, color: colour.page, weight: 2, fillColor: t.heard ? colour.cell : colour.text, fillOpacity: 1, interactive: false })
+        .bindTooltip(...named(t.name, t.heard ? "map-area-label" : "map-place", at)).addTo(siteLayer);
+    }
+    if (here) {
+      L.circleMarker(here, { radius: 6, color: colour.page, weight: 2, fillColor: cssVar("--text"), fillOpacity: 1, interactive: false })
+        .bindTooltip(...named("Antenne", "map-area-label", null)).addTo(siteLayer);
+    }
+    siteBounds = points.length ? L.latLngBounds(points) : null;
+  }
+  drawSites(opts.sites);
+  const showSites = () => { if (siteBounds) map.fitBounds(siteBounds, { padding: [44, 28], maxZoom: 11 }); };
+
   const showArea = () => { if (cellBounds) map.fitBounds(cellBounds, { padding: [48, 48], maxZoom: 13 }); };
   const showBoth = () => {
     const both = cellBounds && regionBounds ? L.latLngBounds(cellBounds.getSouthWest(), cellBounds.getNorthEast()).extend(regionBounds) : (regionBounds || cellBounds);
     if (both) map.fitBounds(both, { padding: [48, 32] });
   };
   if (opts.view) map.setView(opts.view.center, opts.view.zoom);
+  else if (siteBounds) showSites();
   else if (cellBounds) showArea();
   else if (regionBounds) map.fitBounds(regionBounds, { padding: [24, 24] });
   else map.setView([51, 10], 5);
@@ -210,6 +248,7 @@ async function areaMap(container, options) {
         b.type = "button"; b.textContent = label; b.title = title;
         L.DomEvent.on(b, "click", (event) => { L.DomEvent.stop(event); action(); });
       };
+      if (opts.sites) button("Sender", "Auf Antenne und Sender zoomen", showSites);
       if (cellBounds) button("Gebiet", "Auf das signalisierte Gebiet zoomen", showArea);
       if (regionBounds) button(cellBounds ? `mit ${regionName}` : regionName, `Ausschnitt mit ${regionName}`, showBoth);
       L.DomEvent.disableClickPropagation(bar);
@@ -221,7 +260,11 @@ async function areaMap(container, options) {
   if (opts.onPick) map.on("click", (event) => opts.onPick(event.latlng.lat, event.latlng.lng));
   // The container may have got its final width only after the first layout pass.
   setTimeout(() => { if (!removed && container.isConnected) map.invalidateSize(); }, 150);
-  return { map, remove() { removed = true; clearTimeout(labelTimer); try { map.remove(); } catch (_e) { /* already gone */ } } };
+  return {
+    map,
+    setSites(sites) { if (!removed) drawSites(sites); },
+    remove() { removed = true; clearTimeout(labelTimer); try { map.remove(); } catch (_e) { /* already gone */ } },
+  };
 }
 
 window.DabMap = { areaMap };

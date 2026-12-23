@@ -46,6 +46,20 @@ DEFAULTS: dict[str, Any] = {
         "mux_poll_s": 1.0,
         "journaline": "auto",  # auto | off - only backends exposing /journaline.json deliver it
         "http_timeout_s": 5.0,
+        # One spectrum every so many seconds is kept (in memory, one hour) so that the
+        # waterfall of the RF page has a past when the page is opened. 0: no history; the
+        # decoder is then asked for its signal picture only while somebody looks at it.
+        "signal_history_step_s": 5.0,
+    },
+    "receiver": {
+        # Where the antenna stands: "latitude, longitude" in decimal degrees, e.g.
+        # "50.5558, 9.6808". Empty: unknown. Used only inside the interface, to name the
+        # transmitters of the single frequency network and to draw them on a map. It is
+        # never part of an event, of the receiver status or of an export.
+        "location": "",
+        # Transmitters of the received ensemble (CSV, see config/transmitters.example.csv).
+        # A missing file is not an error: identification codes are then shown without names.
+        "transmitters_file": "/config/transmitters.csv",
     },
     "asa": {
         "confirmations": 2,  # identical observations needed before an alert is opened
@@ -222,6 +236,27 @@ def _http_url(allow_empty: bool) -> Callable[[Any], Any]:
     return check
 
 
+def _location(value: Any) -> str:
+    """"latitude, longitude" in decimal degrees (comma or semicolon); empty: unknown."""
+    if not isinstance(value, str) or len(value) > 60:
+        raise ConfigError("Text erwartet")
+    value = value.strip()
+    if not value:
+        return ""
+    if parse_location(value) is None:
+        raise ConfigError("Breite, Länge in Dezimalgrad erwartet, z. B. 50.5558, 9.6808")
+    lat, lon = parse_location(value)  # type: ignore[misc]
+    return f"{lat:.5f}, {lon:.5f}"
+
+
+def parse_location(value: str) -> tuple[float, float] | None:
+    match = re.match(r"^\s*(-?\d{1,2}(?:[.,]\d+)?)\s*[;, ]\s*(-?\d{1,3}(?:[.,]\d+)?)\s*$", value or "")
+    if not match:
+        return None
+    lat, lon = (float(part.replace(",", ".")) for part in match.groups())
+    return (lat, lon) if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0 else None
+
+
 def _tile_url(value: Any) -> str:
     """Tile address with the placeholders {z}, {x} and {y}; empty switches tiles off."""
     if not isinstance(value, str) or len(value) > 300:
@@ -266,10 +301,15 @@ EDITABLE: dict[str, Callable[[Any], Any]] = {
     "retention.rf_rollup_days": _number(1, 3650, integer=True),
     "retention.delivery_log_days": _number(1, 3650, integer=True),
     "retention.min_free_mb": _number(32, 1_000_000, integer=True),
+    "receiver.location": _location,
     "ui.timezone": _text(re.compile(r"^[A-Za-z0-9_+/-]{1,64}$"), 64),
     "ui.map_tile_url": _tile_url,
     "ui.map_tile_url_dark": _tile_url,
 }
+
+# Values that say something about the operator rather than about the device: they are
+# masked in the audit log and left out of exports.
+PRIVATE = {"receiver.location"}
 
 # Changing these needs a decoder restart / retune and briefly interrupts reception.
 RECEPTION_AFFECTING = {"decoder.channel", "decoder.gain", "decoder.ppm", "decoder.device"}

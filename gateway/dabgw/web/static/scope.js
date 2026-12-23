@@ -84,17 +84,22 @@ function heatTable(stops) {
 const signed = (value, digits) => (value > 0 ? "+" : value < 0 ? "−" : "") + fmtNumber(Math.abs(value), digits);
 
 /* Spectrum of the 2.048 MHz the receiver sees, and below it the same over time.
- * update(spectrum, info): spectrum as sent by /api/ui/rf/signal, info = {frequency_hz, channel}. */
+ * update(spectrum, info): spectrum as sent by /api/ui/rf/signal, info = {frequency_hz, channel}.
+ * setHistory(rows, stepSeconds): the past kept by the gateway, oldest first, rows = [{at, db}].
+ * setSpan(minutes): how much time the waterfall shows. */
 function spectrumScope(container) {
-  const canvas = makeCanvas(container, "Spektrum des empfangenen Kanals und Wasserfall der letzten zwei Minuten. Kennwerte stehen darunter.");
+  const canvas = makeCanvas(container, "Spektrum des empfangenen Kanals und Wasserfall über die Zeit. Kennwerte stehen darunter.");
   const PLOT_H = 170, ROWS = 120, GAP = 12, M = { l: 44, r: 12, t: 22, b: 22 };
-  const DB_MIN = -40, DB_MAX = 10;
+  const DB_MIN = -40, DB_MAX = 10, KEPT = 720;
   // The waterfall spends its shades on what matters: from well below the noise next to a
   // good block up to the strongest carriers.
   const FALL_MIN = -30, FALL_MAX = 8;
   const fall = document.createElement("canvas");
-  const history = []; // newest first: {db, at}
-  let smooth = null, spec = null, info = {}, hover = null;
+  const history = []; // newest first: {db, at, n}; one entry per step
+  let stepMs = 1000, spanMs = 120 * 1000, fallStale = true;
+  let smooth = null, from = null, shown = null, peak = null, spec = null, info = {}, hover = null;
+  let animation = 0, started = 0;
+  const calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function geometry(width) {
     const x0 = M.l, x1 = width - M.r, half = spec.span_hz / 2000;
@@ -104,11 +109,40 @@ function spectrumScope(container) {
       yOf: (db) => M.t + ((DB_MAX - Math.max(DB_MIN, Math.min(DB_MAX, db))) / (DB_MAX - DB_MIN)) * PLOT_H,
     };
   }
+  // Which entries of the history one pixel row stands for, and what it shows of them.
+  const perRow = () => Math.max(1, Math.round(spanMs / ROWS / stepMs));
+  function rowValues(row, bins) {
+    const group = perRow(), first = row * group;
+    if (!history[first]) return null;
+    if (group === 1) return history[first].db;
+    const out = new Float32Array(bins);
+    let n = 0;
+    for (let i = first; i < first + group && history[i]; i++, n++) for (let b = 0; b < bins; b++) out[b] += history[i].db[b];
+    for (let b = 0; b < bins; b++) out[b] /= n;
+    return out;
+  }
+
+  function paintFall(t, bins) {
+    if (fall.width !== bins || fall.height !== ROWS) { fall.width = bins; fall.height = ROWS; }
+    const fctx = fall.getContext("2d"), image = fctx.createImageData(bins, ROWS), table = heatTable(t.heat);
+    for (let row = 0; row < ROWS; row++) {
+      const values = rowValues(row, bins);
+      for (let i = 0; i < bins; i++) {
+        const level = values ? Math.round(255 * Math.max(0, Math.min(1, (values[i] - FALL_MIN) / (FALL_MAX - FALL_MIN)))) : 0;
+        const o = (row * bins + i) * 4;
+        image.data[o] = table[level * 3]; image.data[o + 1] = table[level * 3 + 1]; image.data[o + 2] = table[level * 3 + 2]; image.data[o + 3] = 255;
+      }
+    }
+    fctx.putImageData(image, 0, 0);
+    fall.dataset.heat = t.heat.join();
+    fallStale = false;
+  }
 
   function draw(keep) {
     if (!spec) return;
     const { ctx, width } = fit(canvas, M.t + PLOT_H + GAP + ROWS + M.b, keep === true);
     const t = theme(), g = geometry(width), bins = spec.db.length, block = spec.block_hz / 2000;
+    const line = shown || smooth;
 
     // The block itself as a quiet band behind the curve.
     ctx.fillStyle = t.wash;
@@ -123,36 +157,31 @@ function spectrumScope(container) {
       text(ctx, "Rauschen neben dem Block", g.xOf(-block) + 8, g.yOf(spec.floor_db) - 8, t.text2);
     }
 
-    const path = (values) => {
+    const xAt = (i) => g.x0 + ((i + 0.5) / bins) * (g.x1 - g.x0);
+    const trace = (values) => {
       ctx.beginPath();
-      for (let i = 0; i < bins; i++) {
-        const x = g.x0 + ((i + 0.5) / bins) * (g.x1 - g.x0), y = g.yOf(values[i]);
-        if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-      }
-      ctx.stroke();
+      for (let i = 0; i < bins; i++) { if (i) ctx.lineTo(xAt(i), g.yOf(values[i])); else ctx.moveTo(xAt(i), g.yOf(values[i])); }
     };
+    // Under the curve a wash that fades towards the bottom: the eye finds the shape faster.
+    const [r, gr, b] = hexToRgb(t.series), shade = ctx.createLinearGradient(0, g.y0, 0, g.y1);
+    shade.addColorStop(0, `rgba(${r},${gr},${b},0.30)`);
+    shade.addColorStop(1, `rgba(${r},${gr},${b},0.02)`);
+    trace(line); ctx.lineTo(xAt(bins - 1), g.y1); ctx.lineTo(xAt(0), g.y1); ctx.closePath();
+    ctx.fillStyle = shade; ctx.fill();
     ctx.strokeStyle = t.series;
-    ctx.globalAlpha = 0.3; ctx.lineWidth = 1; path(spec.db);       // this very moment
-    ctx.globalAlpha = 1; ctx.lineWidth = 2; path(smooth);          // running mean
+    ctx.globalAlpha = 0.45; ctx.lineWidth = 1; ctx.setLineDash([2, 3]); trace(peak); ctx.stroke(); ctx.setLineDash([]); // highest of the last minute
+    ctx.globalAlpha = 0.28; trace(spec.db); ctx.stroke();                                                               // this very moment
+    ctx.globalAlpha = 1; ctx.lineWidth = 2; trace(line); ctx.stroke();                                                  // running mean
 
-    // Waterfall: one row per snapshot, newest on top.
-    if (fall.width !== bins || fall.height !== ROWS) { fall.width = bins; fall.height = ROWS; }
-    const fctx = fall.getContext("2d"), image = fctx.createImageData(bins, ROWS), table = heatTable(t.heat);
-    for (let row = 0; row < ROWS; row++) {
-      const values = history[row] && history[row].db;
-      for (let i = 0; i < bins; i++) {
-        const level = values ? Math.round(255 * Math.max(0, Math.min(1, (values[i] - FALL_MIN) / (FALL_MAX - FALL_MIN)))) : 0;
-        const o = (row * bins + i) * 4;
-        image.data[o] = table[level * 3]; image.data[o + 1] = table[level * 3 + 1]; image.data[o + 2] = table[level * 3 + 2]; image.data[o + 3] = 255;
-      }
-    }
-    fctx.putImageData(image, 0, 0);
+    // Waterfall: one row per stretch of time, newest on top.
+    if (fallStale || fall.dataset.heat !== t.heat.join()) paintFall(t, bins);
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(fall, g.x0, g.f0, g.x1 - g.x0, ROWS);
     ctx.strokeStyle = t.grid; ctx.lineWidth = 1; ctx.strokeRect(g.x0 + 0.5, g.f0 + 0.5, g.x1 - g.x0 - 1, ROWS - 1);
     text(ctx, "jetzt", g.x0 - 6, g.f0 + 6, t.text2, "right");
-    const first = history[0], oldest = history[history.length - 1];
-    if (history.length > 20) text(ctx, `−${Math.round((first.at - oldest.at) / 1000)} s`, g.x0 - 6, g.f0 + history.length - 4, t.text2, "right");
+    const minutes = spanMs / 60000;
+    text(ctx, `−${fmtNumber(minutes / 2, 0)} min`, g.x0 - 6, g.f0 + ROWS / 2, t.text2, "right");
+    text(ctx, `−${fmtNumber(minutes, 0)} min`, g.x0 - 6, g.f1 - 6, t.text2, "right");
 
     // One frequency axis for both: the edges of what is received, the edges of the block, the centre.
     const centre = info.frequency_hz ? `${fmtNumber(info.frequency_hz / 1e6, 3)} MHz${info.channel ? " (" + info.channel + ")" : ""}` : "Mitte";
@@ -167,11 +196,19 @@ function spectrumScope(container) {
       hairline(ctx, hover.x, g.y0, hover.x, g.f1, t.text2);
       if (hover.row === null) {
         ctx.fillStyle = t.series; ctx.strokeStyle = t.surface; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(hover.x, g.yOf(smooth[hover.bin]), 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(hover.x, g.yOf(line[hover.bin]), 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
       } else {
         hairline(ctx, g.x0, g.f0 + hover.row, g.x1, g.f0 + hover.row, t.text2);
       }
     }
+  }
+
+  // The curve glides from one picture to the next instead of jumping.
+  function animate(now) {
+    const part = Math.min(1, (now - started) / 450);
+    shown = smooth.map((v, i) => from[i] + (v - from[i]) * part);
+    draw(true);
+    animation = part < 1 && canvas.isConnected ? requestAnimationFrame(animate) : 0;
   }
 
   canvas.addEventListener("pointermove", (event) => {
@@ -180,19 +217,22 @@ function spectrumScope(container) {
     const x = Math.max(g.x0, Math.min(g.x1 - 1, event.clientX - box.left)), y = event.clientY - box.top;
     const bins = spec.db.length, bin = Math.max(0, Math.min(bins - 1, Math.floor(((x - g.x0) / (g.x1 - g.x0)) * bins)));
     const khz = ((bin + 0.5) / bins - 0.5) * 2 * g.half;
-    const row = y >= g.f0 && y < g.f1 && history[Math.floor(y - g.f0)] ? Math.floor(y - g.f0) : null;
+    const over = y >= g.f0 && y < g.f1 ? Math.floor(y - g.f0) : null;
+    const values = over === null ? null : rowValues(over, bins);
+    const row = values ? over : null;
     hover = { x, bin, row };
     draw(true);
     showTooltip(event.clientX, event.clientY, (tip) => {
       const value = document.createElement("b");
-      value.textContent = `${signed(row === null ? smooth[bin] : history[row].db[bin], 1)} dB`;
+      value.textContent = `${signed(row === null ? smooth[bin] : values[bin], 1)} dB`;
       tip.appendChild(value);
       const where = document.createElement("div");
       where.textContent = `${signed(Math.round(khz), 0)} kHz${info.frequency_hz ? " · " + fmtNumber((info.frequency_hz + khz * 1000) / 1e6, 3) + " MHz" : ""}`;
       tip.appendChild(where);
       const what = document.createElement("div");
       what.className = "t-time";
-      what.textContent = row === null ? "gleitendes Mittel, 0 dB = Pegel im Block" : row === 0 ? "letzte Momentaufnahme" : `vor ${Math.round((history[0].at - history[row].at) / 1000)} s`;
+      const ago = row === null ? 0 : Math.round((Date.now() - history[row * perRow()].at) / 1000);
+      what.textContent = row === null ? "gleitendes Mittel, 0 dB = Pegel im Block" : ago < 90 ? `vor ${ago} s` : `vor ${fmtNumber(ago / 60, 0)} min`;
       tip.appendChild(what);
     });
   });
@@ -201,11 +241,38 @@ function spectrumScope(container) {
   return {
     update(spectrum, about) {
       spec = spectrum; info = about || {};
-      smooth = smooth && smooth.length === spectrum.db.length ? smooth.map((v, i) => v + 0.3 * (spectrum.db[i] - v)) : spectrum.db.slice();
-      history.unshift({ db: spectrum.db, at: Date.now() });
-      if (history.length > ROWS) history.length = ROWS;
+      const same = smooth && smooth.length === spectrum.db.length;
+      from = same ? (shown || smooth) : spectrum.db.slice();
+      smooth = same ? smooth.map((v, i) => v + 0.3 * (spectrum.db[i] - v)) : spectrum.db.slice();
+      // Highest level of about the last minute: it sinks slowly unless something renews it.
+      peak = same && peak ? peak.map((v, i) => Math.max(v - 0.25, smooth[i])) : smooth.slice();
+      const now = Date.now(), top = history[0];
+      if (top && now - top.at < stepMs * 0.9) {
+        // Still the same stretch of time: its row becomes the mean of what was seen in it.
+        top.n += 1;
+        top.db = top.db.map((v, i) => v + (spectrum.db[i] - v) / top.n);
+      } else {
+        history.unshift({ db: Array.from(spectrum.db), at: now, n: 1 });
+        if (history.length > KEPT) history.length = KEPT;
+      }
+      fallStale = true;
+      if (calm || !same || document.hidden) { shown = null; draw(); return; }
+      draw(); // takes the size of its box; the frames in between keep it
+      started = performance.now();
+      if (!animation) animation = requestAnimationFrame(animate);
+    },
+    // rows: [{at (ms), db}] oldest first. Live rows that are already there stay on top.
+    setHistory(rows, stepSeconds) {
+      if (stepSeconds > 0) stepMs = stepSeconds * 1000;
+      const oldest = history.length ? history[history.length - 1].at : Infinity;
+      for (let i = rows.length - 1; i >= 0; i--) if (rows[i].at < oldest - stepMs / 2) history.push({ db: rows[i].db, at: rows[i].at, n: 1 });
+      if (history.length > KEPT) history.length = KEPT;
+      if (spanMs < ROWS * stepMs) spanMs = ROWS * stepMs;
+      fallStale = true;
       draw();
     },
+    setSpan(minutes) { spanMs = Math.max(ROWS * stepMs, minutes * 60000); fallStale = true; draw(); },
+    spans() { return { stepSeconds: stepMs / 1000, minutes: spanMs / 60000, shortest: (ROWS * stepMs) / 60000 }; },
     redraw: () => draw(),
   };
 }
@@ -367,5 +434,60 @@ function phaseDial(container) {
   return { update(constellation) { data = constellation; draw(); }, redraw: () => draw() };
 }
 
-window.DabScope = { spectrumScope, impulseScope, phaseDial };
+/* Identification of the transmitters (TII): 8 blocks by 24 carrier pairs of the null symbol.
+ * A transmitter lights four blocks in the column of its sub identifier; which four is its
+ * main identifier. Shade = how far a cell stands above the pictures without identification. */
+function tiiRaster(container) {
+  const canvas = makeCanvas(container, "Raster der Senderkennungen: Spalte ist die Unterkennung, vier belegte Blöcke einer Spalte sind ein Sender. Die erkannten Kennungen stehen daneben.");
+  const CELL = 17, M = { l: 44, r: 8, t: 8, b: 34 }, TOP_DB = 8;
+  let data = null;
+
+  function geometry(width) {
+    const cell = Math.max(9, Math.min(CELL, Math.floor((width - M.l - M.r) / 24)));
+    return { cell, x0: M.l, y0: M.t };
+  }
+  function draw() {
+    if (!data) return;
+    const first = geometry(Math.max(220, Math.round(canvas.parentNode.clientWidth || 460)));
+    const { ctx, width } = fit(canvas, M.t + 8 * first.cell + M.b);
+    const t = theme(), g = geometry(width), table = heatTable(t.heat);
+    for (let block = 0; block < 8; block++) {
+      for (let comb = 0; comb < 24; comb++) {
+        const value = data.cells_db[block][comb], level = Math.round(255 * Math.max(0, Math.min(1, value / TOP_DB)));
+        ctx.fillStyle = `rgb(${table[level * 3]},${table[level * 3 + 1]},${table[level * 3 + 2]})`;
+        ctx.fillRect(g.x0 + comb * g.cell + 1, g.y0 + block * g.cell + 1, g.cell - 2, g.cell - 2);
+        if (value >= data.lit_db) {
+          // Lit cells get a frame as well: the shade alone must not carry it.
+          ctx.strokeStyle = t.text; ctx.lineWidth = 1.5;
+          ctx.strokeRect(g.x0 + comb * g.cell + 1.25, g.y0 + block * g.cell + 1.25, g.cell - 2.5, g.cell - 2.5);
+        }
+      }
+      if (block === 0 || block === 7) text(ctx, `Block ${block + 1}`, g.x0 - 6, g.y0 + (block + 0.5) * g.cell, t.text2, "right");
+    }
+    for (const comb of [0, 5, 10, 15, 20, 23]) text(ctx, String(comb), g.x0 + (comb + 0.5) * g.cell, g.y0 + 8 * g.cell + 10, t.text2, "center");
+    text(ctx, "Unterkennung (Sub)", g.x0 + 12 * g.cell, g.y0 + 8 * g.cell + 25, t.text2, "center");
+  }
+  canvas.addEventListener("pointermove", (event) => {
+    if (!data) return;
+    const box = canvas.getBoundingClientRect(), g = geometry(box.width);
+    const comb = Math.floor((event.clientX - box.left - g.x0) / g.cell), block = Math.floor((event.clientY - box.top - g.y0) / g.cell);
+    if (comb < 0 || comb > 23 || block < 0 || block > 7) { hideTooltip(); return; }
+    showTooltip(event.clientX, event.clientY, (tip) => {
+      const value = document.createElement("b");
+      value.textContent = `${signed(data.cells_db[block][comb], 1)} dB`;
+      tip.appendChild(value);
+      const where = document.createElement("div");
+      where.textContent = `Unterkennung ${comb}, Block ${block + 1}`;
+      tip.appendChild(where);
+      const what = document.createElement("div");
+      what.className = "t-time";
+      what.textContent = data.cells_db[block][comb] >= data.lit_db ? "belegt" : `nicht belegt (Schwelle ${signed(data.lit_db, 1)} dB)`;
+      tip.appendChild(what);
+    });
+  });
+  canvas.addEventListener("pointerleave", hideTooltip);
+  return { update(tii) { data = tii; draw(); }, redraw: () => draw() };
+}
+
+window.DabScope = { spectrumScope, impulseScope, phaseDial, tiiRaster };
 })();

@@ -132,21 +132,33 @@ for (const [index, tab] of tabs.entries()) {
   await shot(`${String(index + 1).padStart(2, "0")}-${tab}`);
 }
 // Live picture of the signal on the RF page. The dev stack has no decoder, so the answer of
-// the gateway to this one request is replaced by a synthetic one (a block 20 dB above noise,
-// three paths, four phase clusters). Drawing, hovering and pausing are the page's own.
+// the gateway to these two requests is replaced by a synthetic one (a block 20 dB above noise,
+// three paths, four phase clusters, one identified transmitter, two listed ones, half a
+// minute of waterfall). Drawing, hovering, switching and pausing are the page's own.
 await evaluate(`(() => { const real = window.fetch; window.fetch = async (url, opts) => {
+  const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  if (String(url).includes('/api/ui/rf/waterfall')) {
+    const row = () => btoa(String.fromCharCode(...Array.from({ length: 512 }, (_, i) => (i > 64 && i < 448 ? 190 : 90) + Math.floor(Math.random() * 30))));
+    return json({ bins: 512, db_min: -40, db_max: 10, step_s: 5, rows: Array.from({ length: 30 }, (_, i) => [Date.now() / 1000 - 5 * (30 - i), row()]) });
+  }
   if (!String(url).includes('/api/ui/rf/signal')) return real(url, opts);
   const noise = () => -Math.log(1 - Math.random());
   const db = Array.from({ length: 512 }, (_, i) => { const khz = (i + 0.5) / 512 * 2048 - 1024;
     return Math.round(100 * Math.log10((Math.abs(khz) <= 768 ? 1 : 0.01) * (noise() + noise() + noise() + noise()) / 4)) / 10; });
   const cir = Array.from({ length: 512 }, () => -40 + 5 * Math.random()); cir[76] = -9; cir[96] = 0; cir[146] = -6;
   const deg = Array.from({ length: 1200 }, () => [45, 135, -135, -45][Math.floor(Math.random() * 4)] + (Math.random() + Math.random() + Math.random() - 1.5) * 16);
-  return new Response(JSON.stringify({ available: true, at: new Date().toISOString(), sample_rate_hz: 2048000, channel: '5C', frequency_hz: 178352000,
+  return json({ available: true, at: new Date().toISOString(), sample_rate_hz: 2048000, channel: '5C', frequency_hz: 178352000,
     spectrum: { span_hz: 2048000, block_hz: 1536000, db, floor_db: -20.1, quiet_khz: [800, 920] },
     impulse: { start_km: -28.11, step_km: 0.2928, db: cir, floor_db: -38, guard_km: 73.8,
       paths: [{ delay_km: -5.9, delay_us: -19.5, db: -9 }, { delay_km: 0, delay_us: 0, db: 0 }, { delay_km: 14.6, delay_us: 48.8, db: -6 }] },
-    constellation: { deg, per_symbol: 16, rms_deg: 8.2, noise_rms_deg: 26 }, tii: [{ comb: 2, pattern: 0, delay_km: 36.9, error: 0.1 }] }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } }); }; })()`);
+    constellation: { deg, per_symbol: 16, rms_deg: 8.2, noise_rms_deg: 26 },
+    tii: { cells_db: Array.from({ length: 8 }, (_, block) => Array.from({ length: 24 }, (_, sub) => (sub === 3 && [2, 3, 4, 7].includes(block) ? 6.5 : 0))),
+      lit_db: 2, codes: [{ main: 12, sub: 3, db: 6.5 }], shared: [], pictures: 60, wanted: 60 },
+    site: { location: { lat: 50, lon: 9 }, listed: 2, problems: [], unlisted: [], basis: 'tii',
+      paths: { 1: { name: 'Testsender West', code: '12/03', miss_km: 0 }, 2: { name: 'Testsender Ost', code: '40/07', miss_km: 0.4 } },
+      transmitters: [
+        { name: 'Testsender West', code: '12/03', lat: 50.03, lon: 8.72, received: 'identified', tii_db: 6.5, distance_km: 20, bearing_deg: 280, direction: 'westlich', erp_kw: 10, delay_us: 0 },
+        { name: 'Testsender Ost', code: '40/07', lat: 49.98, lon: 9.4, received: 'no', tii_db: null, distance_km: 28.8, bearing_deg: 95, direction: 'östlich', erp_kw: null, delay_us: 0 }] } }); }; })()`);
 await evaluate(`location.hash = "#/dashboard"`);
 await sleep(800);
 await evaluate(`document.querySelector('#nav a[href="#/rf"]').click()`);
@@ -155,7 +167,17 @@ report.signal = await evaluate(`(() => { const canvases = [...document.querySele
   const painted = canvases.map((c) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0;
     for (let i = 3; i < d.length; i += 4 * 53) if (d[i]) n++; return n; });
   return { canvases: canvases.length, painted, facts: document.querySelector('#view .signal .facts')?.textContent || '',
-    paths: document.querySelectorAll('#view .paths tbody tr').length, state: document.getElementById('signal-state')?.textContent || '' }; })()`);
+    paths: document.querySelectorAll('#view .paths tbody tr').length, state: document.getElementById('signal-state')?.textContent || '',
+    pathNames: document.querySelector('#view .paths')?.textContent.includes('Testsender West') || false,
+    siteMaps: document.querySelectorAll('#view .sites .leaflet-container').length,
+    siteRows: [...document.querySelectorAll('#view .signal > .span:last-child > div:last-child tbody tr')].map((tr) => tr.textContent.slice(0, 40)),
+    codes: document.querySelector('#view .sites .facts')?.textContent || '',
+    spans: [...document.querySelectorAll('#view .signal .segmented .seg')].map((b) => b.textContent),
+    fall: document.querySelector('#view .ramp span')?.textContent || '' }; })()`);
+// The waterfall has a past and two spans of time: switch to the longer one with a real click.
+await clickAt("#view .signal .segmented .seg:last-child", 0.5, 0.5);
+await sleep(600);
+report.signal.fallLong = await evaluate(`document.querySelector('#view .ramp span')?.textContent || ''`);
 await moveAt("#view canvas.scope", 0.5, 0.25);
 await sleep(400);
 report.signal.tooltip = await evaluate(`(() => { const t = document.getElementById('tooltip'); return t.hidden ? '' : t.textContent; })()`);
@@ -231,6 +253,14 @@ for (const category of ["test", "live", "function_test", "all"]) {
   report.functionTest[category] = await functionTestRows();
 }
 await shot("12b-function-test-filter");
+// Settings explain themselves: a word on every value, and the channel as a list to choose from.
+await evaluate(`document.getElementById('ns-live').click()`);
+await evaluate(`document.querySelector('#nav a[href="#/settings"]').click()`);
+await sleep(2000);
+report.settingsHelp = await evaluate(`({ fields: document.querySelectorAll('#view form .kv.form dd input, #view form .kv.form dd select').length,
+  help: document.querySelectorAll('#view form .kv.form dt .help').length, channels: document.querySelectorAll('#view select[id="s-decoder.channel"] option').length })`);
+await shot("12c-settings");
+await evaluate(`document.getElementById('ns-test').click()`);
 // Narrow viewport: does anything overflow horizontally?
 await send("Emulation.setDeviceMetricsOverride", { width: 420, height: 900, deviceScaleFactor: 1, mobile: true });
 await evaluate(`document.querySelector('#nav a[href="#/dashboard"]').click()`);
@@ -296,11 +326,17 @@ if (report.health.hidden || !report.health.text) failures.push(`no receiver stat
 const ml = report.mobileLayout;
 if (ml.navHeight > 60) failures.push(`narrow screen: the tabs take ${ml.navHeight}px (wrapped onto several lines)`);
 if (ml.cell !== "grid" || !ml.label || ml.label === "none") failures.push(`narrow screen: table rows are not shown as labelled entries (${JSON.stringify(ml)})`);
+const sh = report.settingsHelp;
+if (sh.fields < 25 || sh.help !== sh.fields || sh.channels !== 38) failures.push(`settings: ${sh.fields} fields, ${sh.help} explanations, ${sh.channels} channels`);
 if (!report.testBanner) failures.push("test namespace banner is not shown");
 if (!report.alertDetail.hash.startsWith("#/alerts/")) failures.push("clicking a warning did not open its detail page");
 if (report.rf.svgs < 4) failures.push(`RF page shows ${report.rf.svgs} charts`);
 const sig = report.signal;
-if (sig.canvases !== 3 || sig.painted.some((n) => n < 50)) failures.push(`live signal: ${sig.canvases} displays, painted ${JSON.stringify(sig.painted)}`);
+if (sig.canvases !== 4 || sig.painted.some((n) => n < 50)) failures.push(`live signal: ${sig.canvases} displays, painted ${JSON.stringify(sig.painted)}`);
+if (sig.siteMaps !== 1 || sig.siteRows.length !== 2 || !sig.pathNames || !sig.codes.includes("12/03 Testsender West")) {
+  failures.push(`live signal: transmitters not shown (${sig.siteMaps} maps, rows ${JSON.stringify(sig.siteRows)}, names in paths ${sig.pathNames}, "${sig.codes.slice(0, 60)}")`);
+}
+if (sig.spans.length !== 2 || !sig.fall.includes("5 s") || !sig.fallLong.includes("30 s")) failures.push(`waterfall: spans ${JSON.stringify(sig.spans)}, "${sig.fall}" -> "${sig.fallLong}"`);
 if (sig.paths !== 3 || !sig.facts.includes("dB") || !sig.state.includes("Stand")) failures.push(`live signal: figures missing (${sig.paths} paths, "${sig.facts.slice(0, 40)}", "${sig.state}")`);
 if (!sig.tooltip.includes("dB") || !sig.tooltip.includes("kHz")) failures.push(`live signal: no value under the pointer ("${sig.tooltip}")`);
 if (!sig.paused.startsWith("angehalten|fortsetzen")) failures.push(`live signal: "anhalten" did not pause (${sig.paused})`);

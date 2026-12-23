@@ -23,13 +23,16 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from .. import __version__, geo, store
-from ..config import EDITABLE, RECEPTION_AFFECTING, Settings
+import base64
+
+from .. import __version__, geo, signalview, store, transmitters
+from ..config import DEFAULTS, EDITABLE, PRIVATE, RECEPTION_AFFECTING, Settings, parse_location
 from ..db import Database
 from ..fic import location
 from ..fic.location import LocationCodeError
 from ..runtime import Runtime
-from ..util import redact, rfc3339
+from ..settings_help import HELP as SETTINGS_HELP
+from ..util import BAND_III_HZ, redact, rfc3339
 from .auth import COOKIE, CSRF_HEADER, CSRF_VALUE, Auth
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -289,7 +292,42 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             return {"available": False, "reason": redact(f"Signalbild nicht lesbar: {type(exc).__name__}")}
         receiver = runtime.pipeline.status()
         snapshot.update(channel=receiver["channel"], frequency_hz=receiver["frequency_hz"])
+        if snapshot.get("available"):
+            # Names, distances and the assignment of paths, as far as list and position allow.
+            table, problems = transmitter_table()
+            snapshot["site"] = transmitters.picture(
+                parse_location(str(settings.get("receiver.location"))), table, snapshot.get("tii"),
+                (snapshot.get("impulse") or {}).get("paths"),
+            )
+            snapshot["site"]["problems"] = problems
+            snapshot["site"]["listed"] = len(table)
         return snapshot
+
+    _table_cache: dict[str, Any] = {"key": None, "value": ([], [])}
+
+    def transmitter_table() -> tuple[list, list]:
+        """The operator's list of transmitters, read again only when the file changed."""
+        path = Path(str(settings.get("receiver.transmitters_file")))
+        try:
+            key = (str(path), path.stat().st_mtime_ns)
+        except OSError:
+            key = (str(path), None)
+        if _table_cache["key"] != key:
+            _table_cache["key"], _table_cache["value"] = key, transmitters.load(path)
+        return _table_cache["value"]
+
+    @app.get("/api/ui/rf/waterfall")
+    async def rf_waterfall(request: Request):
+        """Spectra kept over the last hour, oldest first: the past of the waterfall."""
+        need(request)
+        rows = list(runtime.adapter.signal_history) if runtime.adapter is not None else []
+        return {
+            "bins": signalview.SPECTRUM_BINS,
+            "db_min": signalview.WATERFALL_MIN_DB,
+            "db_max": signalview.WATERFALL_MAX_DB,
+            "step_s": float(settings.get("decoder.signal_history_step_s")),
+            "rows": [[round(at, 1), base64.b64encode(row).decode("ascii")] for at, row in rows],
+        }
 
     @app.get("/api/ui/ensemble")
     async def ensemble(request: Request):
@@ -591,6 +629,10 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         role = need(request)
         return {
             "values": settings.editable_snapshot(),
+            # What the software would use if nothing had been set, to show next to a changed value.
+            "defaults": {key: DEFAULTS[key.split(".", 1)[0]][key.split(".", 1)[1]] for key in EDITABLE},
+            "channels": [{"id": name, "hz": hz} for name, hz in BAND_III_HZ.items()],
+            "help": SETTINGS_HELP,
             "reception_affecting": sorted(RECEPTION_AFFECTING),
             "editable": role == "admin",
             "secrets": {
@@ -608,6 +650,8 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
                 "asa.confirmations": settings.get("asa.confirmations"),
                 "asa.content_hint_policy": settings.get("asa.content_hint_policy"),
                 "relevance.region_name": settings.get("relevance.region_name"),
+                "receiver.transmitters_file": settings.get("receiver.transmitters_file"),
+                "decoder.signal_history_step_s": settings.get("decoder.signal_history_step_s"),
             },
         }
 
@@ -833,7 +877,7 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
 
             status_snapshot["bot"]["url"] = "(entfernt)" if status_snapshot["bot"]["url"] else ""
             add("status.json", status_snapshot)
-            add("settings.json", settings.editable_snapshot() | {"bot.url": "(entfernt)"})
+            add("settings.json", settings.editable_snapshot() | {"bot.url": "(entfernt)"} | {key: "(entfernt)" for key in PRIVATE})
             add("ensemble.json", runtime.pipeline.fic.ensemble.to_json())
             add("rf-24h.json", series)
             add(

@@ -105,3 +105,65 @@ def test_constellation_refuses_what_is_not_phases():
     assert sv.constellation([float("nan")] * 1200) is None
     assert sv.constellation([1000.0] * 1200) is None
     assert sv.constellation([45.0] * 100_000) is None
+
+
+def null_symbol(rng: random.Random, codes: dict[tuple[int, int], float], rest: float = 1.0) -> list[float]:
+    """Magnitudes of a null symbol: an even rest, and the carrier pairs of (main, sub) at a level."""
+    magnitudes = [math.sqrt(rest * rng.expovariate(1.0)) for _ in range(sv.T_U)]
+    for (main, sub), level in codes.items():
+        for block in sv.TII_PATTERNS[main]:
+            for offset in sv.TII_SEGMENT_OFFSETS:
+                for side in (0, 1):
+                    index = sv.T_U // 2 + offset + 1 + 2 * sub + 48 * block + side
+                    magnitudes[index] = math.sqrt(rest * rng.expovariate(1.0) + level)
+    return magnitudes
+
+
+def pictures(rng: random.Random, codes: dict[tuple[int, int], float], count: int = 60, every: int = 2) -> list:
+    """Null symbols as they come: the identification in every second one only."""
+    return [sv.tii_cells(null_symbol(rng, codes if n % every == 0 else {})) for n in range(count)]
+
+
+def test_patterns_are_the_seventy_ways_to_light_four_of_eight_blocks():
+    assert len(sv.TII_PATTERNS) == 70 and len(set(sv.TII_PATTERNS)) == 70
+    assert sv.TII_PATTERNS[0] == (4, 5, 6, 7) and sv.TII_PATTERNS[69] == (0, 1, 2, 3)  # 0x0F and 0xF0
+    assert sv.TII_PATTERNS[12] == (2, 3, 4, 7) and sv.TII_PATTERNS[40] == (0, 3, 5, 7)
+
+
+def test_transmitters_are_named_by_main_and_sub_identifier():
+    rng = random.Random(21)
+    # Three transmitters: 7 dB, 3.5 dB and 3 dB above the rest of the null symbol.
+    result = sv.tii(pictures(rng, {(12, 3): 4.0, (40, 7): 1.25, (12, 5): 1.0}))
+    assert [(code["main"], code["sub"]) for code in result["codes"]] == [(12, 3), (40, 7), (12, 5)]  # strongest first
+    assert result["shared"] == [] and result["pictures"] == 60 and result["lit_db"] == 2.0
+    assert len(result["cells_db"]) == 8 and len(result["cells_db"][0]) == 24
+    assert result["cells_db"][2][3] > 4.0 and abs(result["cells_db"][0][3]) < 1.5  # block 2 of pattern 12 is lit, block 0 is not
+
+
+def test_two_transmitters_with_one_sub_identifier_cannot_be_told_apart():
+    result = sv.tii(pictures(random.Random(5), {(0, 2): 4.0, (69, 2): 4.0, (12, 5): 4.0}))
+    assert [(code["main"], code["sub"]) for code in result["codes"]] == [(12, 5)]
+    shared = result["shared"][0]
+    assert shared["sub"] == 2 and shared["blocks"] == list(range(8)) and len(shared["candidates"]) == 70
+
+
+def test_too_weak_and_too_few_are_left_alone():
+    rng = random.Random(13)
+    # 0.5 dB above the rest: not told from it. And noise alone names nobody.
+    assert sv.tii(pictures(rng, {(12, 3): 0.12}))["codes"] == []
+    quiet = sv.tii(pictures(rng, {}))
+    assert quiet["codes"] == [] and quiet["shared"] == []
+    assert sv.tii(pictures(rng, {(12, 3): 4.0}, count=10)) is None  # still collecting
+    # With fewer pictures the bar is higher, so that nothing is named by chance.
+    assert sv.tii(pictures(rng, {(12, 3): 4.0}, count=20))["lit_db"] > 3.0
+
+
+def test_identification_in_every_null_symbol_is_found_as_well():
+    result = sv.tii(pictures(random.Random(34), {(12, 3): 4.0}, every=1))
+    assert [(code["main"], code["sub"]) for code in result["codes"]] == [(12, 3)]
+
+
+def test_null_symbol_and_waterfall_row_refuse_or_clamp():
+    assert sv.tii_cells(None) is None and sv.tii_cells([1.0] * 10) is None and sv.tii_cells([0.0] * sv.T_U) is None
+    assert sv.tii([]) is None
+    assert list(sv.waterfall_row([-45.0, -40.0, -15.0, 10.0, 20.0])) == [0, 0, 128, 255, 255]

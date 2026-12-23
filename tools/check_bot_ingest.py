@@ -66,7 +66,11 @@ class Client:
             with urllib.request.urlopen(request, timeout=self.timeout, context=self.context) as response:
                 raw, status, response_headers = response.read(), response.status, dict(response.headers)
         except urllib.error.HTTPError as error:
-            raw, status, response_headers = error.read(), error.code, dict(error.headers)
+            status, response_headers = error.code, dict(error.headers)
+            try:
+                raw = error.read()
+            except OSError:  # answered and hung up without reading our request to the end
+                raw = b""
         except (urllib.error.URLError, OSError, TimeoutError) as error:
             return None, f"{type(error).__name__}: {error}", time.monotonic() - started, {}
         try:

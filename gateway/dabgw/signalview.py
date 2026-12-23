@@ -9,6 +9,9 @@ commit). Three of them are used here:
 ``/impulseresponse``  2048 values ``10 * log10(|c|)``; ``c`` is the correlation of the
                       received phase reference symbol with the ideal one, one value per
                       sample (0.488 us, 146 m). A circular correlation: the array wraps.
+``/nullspectrum``     as ``/spectrum``, but of the null symbol at the start of the last frame.
+                      The signal is switched off there except for a few carrier pairs: the
+                      identification of the transmitter (TII).
 ``/constellation``    1200 phases in degrees: the phase step of every 96th carrier against
                       the same carrier of the symbol before, 16 carriers of each of the 75
                       data symbols of the last frame, in the order of transmission.
@@ -46,6 +49,33 @@ IMPULSE_AFTER = 832  # and after it (122 km; the guard interval covers 74 km)
 IMPULSE_STEP = 2
 MAX_PATHS = 8
 MEDIAN_TO_MEAN = math.log(2)  # median of the power of noise-like bins = ln 2 * their mean
+
+# Waterfall history: one byte per bin, 0 = WATERFALL_MIN_DB, 255 = WATERFALL_MAX_DB.
+WATERFALL_MIN_DB = -40.0
+WATERFALL_MAX_DB = 10.0
+
+# Transmitter identification (ETSI EN 300 401, 14.8). In mode I the 1536 carriers are four
+# segments of 384; each segment has 8 blocks of 24 carrier pairs. A transmitter with main
+# identifier p and sub identifier c sends, in the null symbol, pair number c in four of the
+# eight blocks - which four is pattern number p, one of the 70 ways to pick 4 out of 8.
+TII_BLOCKS = 8
+TII_COMBS = 24
+TII_SEGMENT_OFFSETS = (-769, -385, 0, 384)  # carrier numbers of pair 0, block 0, per segment
+# Pattern p as the tuple of its blocks: the 8 bit values with four ones in ascending order,
+# most significant bit = block 0 (0x0F is pattern 0 and means blocks 4 to 7).
+TII_PATTERNS = [
+    tuple(block for block in range(8) if value >> (7 - block) & 1) for value in range(256) if bin(value).count("1") == 4
+]
+# The null symbol as welle-cli hands it out starts about 200 samples early and so contains
+# the end of the symbol before it, spread over all carriers. An identification therefore
+# stands only a few dB above the rest even for the strongest transmitter, and a transmitter
+# more than about 8 dB below the strongest one cannot be told from that rest at all.
+# What can be done: the identification is sent in every second null symbol only, so the
+# pictures with it are compared against the pictures without it, cell by cell. That removes
+# everything the two kinds have in common - including the uneven shape of that rest.
+TII_PICTURES = 60  # null symbols taken together (a minute while somebody looks, five otherwise)
+TII_MIN_PICTURES = 16
+TII_LIT_DB = 2.0  # excess that counts as lit with a full set of pictures; more with fewer
 
 
 def floats(payload: bytes | None, expected: int | None = None) -> list[float] | None:
@@ -154,4 +184,113 @@ def constellation(phases: list[float] | None) -> dict[str, Any] | None:
         "rms_deg": round(math.sqrt(sum(e * e for e in errors) / len(errors)), 1),
         # What pure noise would give: phases spread evenly, 90 / sqrt(12).
         "noise_rms_deg": 26.0,
+    }
+
+
+def waterfall_row(levels: list[float]) -> bytes:
+    """One spectrum as one byte per bin, for the history of the waterfall."""
+    span = WATERFALL_MAX_DB - WATERFALL_MIN_DB
+    return bytes(max(0, min(255, round((level - WATERFALL_MIN_DB) / span * 255.0))) for level in levels)
+
+
+def tii_cells(magnitudes: list[float] | None) -> list[list[float]] | None:
+    """Energy of every identification cell of one null symbol against the typical cell.
+
+    8 rows (blocks) of 24 values (carrier pairs). Most cells are empty, so their median is
+    the noise - whatever a transmitter sends stands far above it.
+    """
+    if magnitudes is None or len(magnitudes) != T_U:
+        return None
+    power = [m * m if math.isfinite(m) else 0.0 for m in magnitudes]
+    centre = T_U // 2
+    cells = [
+        [
+            sum(power[centre + offset + 1 + 2 * comb + 48 * block + side] for offset in TII_SEGMENT_OFFSETS for side in (0, 1))
+            for comb in range(TII_COMBS)
+        ]
+        for block in range(TII_BLOCKS)
+    ]  # fmt: skip
+    reference = median(value for row in cells for value in row)
+    if reference <= 0.0:
+        return None
+    return [[value / reference for value in row] for row in cells]
+
+
+def _mean_cells(pictures: list[list[list[float]]]) -> list[list[float]]:
+    return [
+        [sum(p[block][comb] for p in pictures) / len(pictures) for comb in range(TII_COMBS)]
+        for block in range(TII_BLOCKS)
+    ]
+
+
+def tii(pictures: list[list[list[float]]]) -> dict[str, Any] | None:
+    """Which transmitters identify themselves, from many null symbols taken together.
+
+    A sub identifier with exactly four lit blocks names one transmitter. With more than
+    four, several transmitters share the sub identifier and their patterns overlap: the
+    candidates are listed, the choice needs a list of the transmitters that exist.
+    Only the strongest transmitters can be found this way (see above).
+    """
+    if len(pictures) < TII_MIN_PICTURES:
+        return None
+    lit_db = TII_LIT_DB * max(1.0, math.sqrt(TII_PICTURES / len(pictures)))
+    half = len(pictures) // 2
+
+    def excess(weight: list[tuple[int, int]] | None) -> list[list[float]]:
+        """Pictures with identification against pictures without, per cell, in dB."""
+        def strength(picture: list[list[float]]) -> float:
+            if weight:  # the cells already found: a much sharper test than "any strong cells"
+                return sum(picture[block][comb] for block, comb in weight)
+            return sum(sorted((value for row in picture for value in row), reverse=True)[:16])
+
+        ranked = sorted(pictures, key=strength, reverse=True)
+        carrying, empty = _mean_cells(ranked[:half]), _mean_cells(ranked[half:])
+        return [
+            [_db(carrying[block][comb] / empty[block][comb]) if empty[block][comb] > 0 else 0.0 for comb in range(TII_COMBS)]
+            for block in range(TII_BLOCKS)
+        ]
+
+    def read(cells: list[list[float]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        codes: list[dict[str, Any]] = []
+        shared: list[dict[str, Any]] = []
+        for comb in range(TII_COMBS):
+            lit = tuple(block for block in range(TII_BLOCKS) if cells[block][comb] >= lit_db)
+            if len(lit) < 4:
+                continue  # nothing, or too weak to tell the pattern
+            level = round(sum(cells[block][comb] for block in lit) / len(lit), 1)
+            if len(lit) == 4:
+                codes.append({"main": TII_PATTERNS.index(lit), "sub": comb, "db": level})
+            else:
+                fitting = [main for main, blocks in enumerate(TII_PATTERNS) if set(blocks) <= set(lit)]
+                shared.append({"sub": comb, "blocks": list(lit), "candidates": fitting, "db": level})
+        return codes, shared
+
+    cells = excess(None)
+    codes, shared = read(cells)
+    found = [(block, code["sub"]) for code in codes for block in TII_PATTERNS[code["main"]]]
+    found += [(block, entry["sub"]) for entry in shared for block in entry["blocks"]]
+    if found:
+        # Second look: now that some cells are known, they tell the two kinds of pictures apart.
+        cells = excess(found)
+        codes, shared = read(cells)
+    if not codes and not shared:
+        # No difference between the halves. Either nothing is identified, or - against the
+        # standard - every null symbol carries it: then it shows against the even floor.
+        mean = _mean_cells(pictures)
+        floor = median(value for row in mean for value in row)
+        plain = [[_db(value / floor) if value > 0 else 0.0 for value in row] for row in mean]
+        lit_db_plain = lit_db + 2.0  # the floor itself is uneven by that much
+        strong = [[value if value >= lit_db_plain else 0.0 for value in row] for row in plain]
+        codes, shared = read([[value + (lit_db - lit_db_plain) if value else 0.0 for value in row] for row in strong])
+        if codes or shared:
+            cells = plain
+    codes.sort(key=lambda code: -code["db"])
+    return {
+        # Half dB steps: more would be false precision.
+        "cells_db": [[round(2 * value) / 2 for value in row] for row in cells],
+        "lit_db": round(lit_db, 1),
+        "codes": codes,
+        "shared": shared,
+        "pictures": len(pictures),
+        "wanted": TII_PICTURES,
     }

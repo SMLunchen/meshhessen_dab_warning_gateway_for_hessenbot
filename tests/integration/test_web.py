@@ -346,6 +346,53 @@ def test_map_data_comes_from_the_gateway_only(app_client):
     assert client.get("/map/tiles/light/x/1/1").status_code == 422
 
 
+def test_every_setting_comes_with_its_explanation_and_its_preset(app_client):
+    """The settings page explains itself: no value without a word on what it does."""
+    client, _ = app_client
+    login(client)
+    data = client.get("/api/ui/settings").json()
+    for key in data["values"]:
+        assert len(data["help"].get(key, "")) > 40, key
+        assert key in data["defaults"], key
+    for key in data["fixed"]:
+        assert data["help"].get(key), key
+    assert data["defaults"]["decoder.channel"] == "5C" and data["defaults"]["receiver.location"] == ""
+    assert {"id": "5C", "hz": 178_352_000} in data["channels"] and len(data["channels"]) == 38
+    # Examples of addresses belong into these texts, not into the scripts of the page.
+    assert "https://" in data["help"]["bot.url"]
+
+
+def test_position_of_the_antenna_stays_inside_the_gateway(app_client):
+    """It is validated like any setting, but neither logged nor exported."""
+    client, runtime = app_client
+    login(client)
+
+    def put(value):
+        return client.put("/api/ui/settings", json={"values": {"receiver.location": value}}, headers=CSRF)
+
+    assert put("Fulda").status_code == 422 and put("95, 8").status_code == 422
+    assert put("50,5558; 9,6808").status_code == 200
+    assert client.get("/api/ui/settings").json()["values"]["receiver.location"] == "50.55580, 9.68080"
+    audit = json.dumps(client.get("/api/ui/audit").json(), ensure_ascii=False)
+    assert "receiver.location" in audit and "50.55" not in audit and "9.68" not in audit
+    export = client.get("/api/ui/export/diagnostics")
+    with zipfile.ZipFile(io.BytesIO(export.content)) as archive:
+        everything = "".join(archive.read(name).decode("utf-8", "replace") for name in archive.namelist())
+    assert "50.55" not in everything and "9.6808" not in everything
+    status = json.dumps(client.get("/api/ui/status").json())
+    assert "50.55" not in status
+    # Nothing of it reaches the events either: the envelope has no place for it.
+    assert put("").status_code == 200
+
+
+def test_waterfall_has_no_past_without_a_decoder(app_client):
+    client, _ = app_client
+    login(client)
+    past = client.get("/api/ui/rf/waterfall").json()
+    assert past["rows"] == [] and past["bins"] == 512 and past["db_min"] == -40.0 and past["step_s"] == 5.0
+    assert client.get("/api/ui/rf/waterfall").status_code == 200
+
+
 def test_tile_address_is_a_validated_setting(app_client):
     client, _ = app_client
     login(client)

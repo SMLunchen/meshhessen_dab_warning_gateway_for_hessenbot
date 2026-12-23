@@ -59,7 +59,7 @@ class FakeWelle:
         self.fic_readers = 0
         self.audio_readers = 0
         self.alive = True
-        self.plots: dict[str, bytes] = {"/spectrum": b"", "/impulseresponse": b"", "/constellation": b""}
+        self.plots: dict[str, bytes] = {"/spectrum": b"", "/nullspectrum": b"", "/impulseresponse": b"", "/constellation": b""}
         self.plot_requests = 0
 
     def set_label(self, label: str) -> None:
@@ -134,6 +134,7 @@ async def rig(tmp_path, contracts, monkeypatch):
     monkeypatch.setenv("DABGW_TIME_SYNCED", "1")
     cfg = settings(
         tmp_path, decoder__mux_poll_s=0.1, decoder__url="http://decoder.test", asa__text_settle_s=0.3,
+        decoder__signal_history_step_s=0,  # no picture of the signal unless a test asks for one
         asa__dls_baseline_guard_s=0.3, recording__audio_pre_s=1.0, recording__audio_post_s=0.2,
         recording__fic_post_s=0.2, decoder__control_file=str(tmp_path / "control" / "decoder.json"),
     )  # fmt: skip
@@ -333,12 +334,15 @@ async def test_signal_picture_is_read_on_request_without_touching_reception(rig,
     assert len(first["spectrum"]["db"]) == 512 and -22 < first["spectrum"]["floor_db"] < -18
     assert [p["delay_km"] for p in first["impulse"]["paths"]] == [0.0, 14.6]
     assert first["constellation"] is None
-    assert first["tii"] == [{"comb": 3, "pattern": 12, "delay_km": 1.2, "error": 0.1}]
+    # What welle-cli itself says about TII is passed on for comparison; our own reading of
+    # the null symbol needs more pictures than one.
+    assert first["decoder_tii"] == [{"comb": 3, "pattern": 12, "delay_km": 1.2, "error": 0.1}]
+    assert first["tii"] is None
 
-    # However many viewers ask at once: one round of three requests to the decoder.
+    # However many viewers ask at once: one round of four requests to the decoder.
     again = await asyncio.gather(*(adapter.signal_snapshot() for _ in range(6)))
     assert all(snapshot is first for snapshot in again)
-    assert adapter.signal_rounds == 1 and fake.plot_requests == 3
+    assert adapter.signal_rounds == 1 and fake.plot_requests == 4
 
     monkeypatch.setattr(welle, "SIGNAL_MIN_INTERVAL_S", 0.0)
     fake.plots["/constellation"] = float_array(rng.choice([45.0, 135.0, -135.0, -45.0]) for _ in range(1200))
@@ -346,8 +350,44 @@ async def test_signal_picture_is_read_on_request_without_touching_reception(rig,
     assert second["constellation"]["rms_deg"] == 0.0 and len(second["constellation"]["deg"]) == 1200
 
     # Nothing usable at all, or garbage instead of an array: said so, and reception goes on.
-    fake.plots = {"/spectrum": b"abc", "/impulseresponse": b"", "/constellation": float_array([float("nan")] * 1200)}
+    fake.plots = {"/spectrum": b"abc", "/nullspectrum": b"", "/impulseresponse": b"", "/constellation": float_array([float("nan")] * 1200)}
     third = await adapter.signal_snapshot()
     assert third["available"] is False and "reason" in third
     status = pipeline.status()
     assert status["rf_locked"] and status["backend_error"] is None and fake.fic_readers == 1
+
+
+def null_symbol(rng: random.Random, codes: list[tuple[int, int]], level: float = 12.0) -> bytes:
+    """Magnitudes of a null symbol: noise, and the carrier pairs of the given (main, sub)."""
+    from dabgw import signalview as sv
+
+    magnitudes = [math.sqrt(rng.expovariate(1.0)) for _ in range(sv.T_U)]
+    for main, sub in codes:
+        for block in sv.TII_PATTERNS[main]:
+            for offset in sv.TII_SEGMENT_OFFSETS:
+                for side in (0, 1):
+                    magnitudes[sv.T_U // 2 + offset + 1 + 2 * sub + 48 * block + side] = math.sqrt(level * (1.0 + rng.expovariate(1.0)))
+    return float_array(magnitudes)
+
+
+async def test_transmitters_are_read_from_the_null_symbol_and_the_waterfall_has_a_past(rig, monkeypatch):
+    pipeline, fake, adapter, db, cfg = rig
+    await until(lambda: pipeline.status()["rf_locked"])
+    monkeypatch.setattr(welle, "SIGNAL_MIN_INTERVAL_S", 0.0)
+    cfg._set_file_value("decoder.signal_history_step_s", 0.05)  # noqa: SLF001 - a setting of the file, not of the interface
+    rng = random.Random(8)
+    fake.plots["/spectrum"] = float_array(
+        math.sqrt((100.0 if 0 < abs(i - 1024) <= 768 else 1.0) * rng.expovariate(1.0)) for i in range(2048)
+    )
+    snapshot = None
+    for picture in range(40):
+        # The identification is sent in every second null symbol only.
+        fake.plots["/nullspectrum"] = null_symbol(rng, [(12, 3), (40, 7)] if picture % 2 == 0 else [])
+        snapshot = await adapter.signal_snapshot()
+        await asyncio.sleep(0.03)
+    assert sorted((code["main"], code["sub"]) for code in snapshot["tii"]["codes"]) == [(12, 3), (40, 7)]
+    assert snapshot["tii"]["shared"] == [] and snapshot["tii"]["pictures"] == 40
+    # One row of the waterfall per step, one byte per bin, the block clearly above the noise.
+    rows = list(adapter.signal_history)
+    assert 10 <= len(rows) <= 40 and all(len(row) == 512 for _, row in rows)
+    assert rows[-1][1][256 + 60] > rows[-1][1][5] + 60 and rows[0][0] < rows[-1][0]

@@ -90,9 +90,13 @@ docker compose up -d --build
   Hell, dunkel und auf dem Handy benutzbar. Der Browser lädt nichts von fremden Servern;
   Kartenkacheln holt das Gateway selbst und hält sie vor.
 - **Live-Signal:** Die RF-Analyse zeigt das Empfangssignal jede Sekunde neu: Spektrum mit
-  Wasserfall, Impulsantwort mit den Empfangswegen des Gleichwellennetzes (Laufzeitunterschied
-  in km, Pegel) und die Phasenlage der Träger. Reine Diagnose direkt aus dem Decoder; der
-  Warnempfang hängt nicht daran.
+  Wasserfall (mit Vorgeschichte bis zu einer Stunde), Impulsantwort mit den Empfangswegen des
+  Gleichwellennetzes (Laufzeitunterschied in km, Pegel) und die Phasenlage der Träger. Reine
+  Diagnose direkt aus dem Decoder; der Warnempfang hängt nicht daran.
+- **Sender benennen:** Aus dem Nullsymbol liest das Gateway die Kennungen (TII) der stärksten
+  Sender. Mit einer eigenen Senderliste (`config/transmitters.csv`) und dem Standort der
+  Antenne kommen Namen, Entfernung, Richtung, eine Karte und die Zuordnung der Empfangswege
+  zu den Sendern dazu.
 - **ASA-Funktionstest:** Der bundesweite Testalarm auf 5C (alle fünf Minuten, Test-Standort
   in Paris) wird erkannt, gekennzeichnet und in der Liste ausgeblendet; er dient als
   Lebenszeichen und verdrängt weder Aufzeichnungen noch Warteschlange echter Warnungen.
@@ -115,21 +119,27 @@ entspricht. Begründung und Belege: [docs/phase0-machbarkeit.md](docs/phase0-mac
 | [docs/abnahme.md](docs/abnahme.md) | D01–D17 mit Beleg bzw. offenem Rest |
 | [docs/offene-punkte.md](docs/offene-punkte.md) | Einschränkungen und empfohlene nächste Schritte |
 | [docs/lizenzen.md](docs/lizenzen.md) | Decoder-Version, Abhängigkeiten, Lizenzen |
-| [contracts/README.md](contracts/README.md) | Schnittstellenvertrag v1, Kompatibilitätsregeln, Fixtures |
+| [docs/schnittstelle.md](docs/schnittstelle.md) | Eigenen Empfänger anbinden: Endpunkte, Bestätigung, Zustellregeln, Beispiel – für alle, die etwas anderes als den Hessenbot betreiben |
+| [contracts/README.md](contracts/README.md) | Schnittstellenvertrag v1 (OpenAPI, JSON Schema), Kompatibilitätsregeln, Fixtures |
 
 ## Werkzeuge
 
 ```sh
 python tools/fic_inspect.py aufnahme.fic        # Decoder-Trace: Ensemble, jedes FIG 0/15 mit Feldern
 python tools/make_fixtures.py                   # gemeinsame Fixtures neu erzeugen
-python tools/check_bot_ingest.py --url … --token … --gateway-id …   # Ingest eines Hessenbot prüfen
+python tools/check_bot_ingest.py --url … --token … --gateway-id …   # Empfänger (Hessenbot oder eigener) gegen den Vertrag prüfen
+python examples/receiver_minimal.py --token … --gateway-id …        # vollständiger kleiner Empfänger als Vorlage
 node tools/ui_smoke.mjs http://127.0.0.1:8080 ./ui-smoke dev-admin  # Oberfläche im Browser durchklicken
 node tools/ui_preview.mjs http://<gateway>:8080                     # Oberfläche aus dem Arbeitsstand mit den Daten eines laufenden Gateways ansehen (nur lesend)
 python tools/build_geodata.py <ordner-mit-rohdaten>                 # mitgelieferte Umrisse und Ortsliste neu erzeugen
 python tools/dab_test_signal.py <welle.io>/src/backend/phasetable.cpp out/dabtest.u8.iq   # DAB-Testsignal ohne SDR, für den echten Decoder
 ```
 
-## Verbindung zum Hessenbot
+## Verbindung zum Hessenbot – oder zu einem eigenen Empfänger
+
+Der Empfänger der Warnungen muss nicht der Hessenbot sein: Jeder Dienst, der die drei
+Endpunkte der API v1 anbietet, kann angeschlossen werden. Anleitung, Beispiel und
+Prüfwerkzeug: [docs/schnittstelle.md](docs/schnittstelle.md).
 
 Das Gateway meldet per HTTP an den Bot; der Bot bietet die Ingest-API an. Der Bot kann auf
 demselben Gerät laufen (`bot.url = "http://host.docker.internal:<port>"`) oder auf einem

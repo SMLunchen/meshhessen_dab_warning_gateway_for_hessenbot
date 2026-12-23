@@ -138,10 +138,22 @@ Offen aus diesem Lauf:
     Laufzeitunterschiede kamen auf 0,1 km genau heraus, die Pegel auf etwa 1 dB, die
     Frequenzrichtung stimmt. Offen ist der Weg über den Stick (`rtl_tcp`): Dort hält
     welle-cli die Abtastwerte für das Spektrum in einem kleinen Puffer, der nur beim Abholen
-    nachgefüllt wird; das Spektrum ist dadurch ein bis zwei Abfragen alt. Die
-    Senderkennungen (TII) enthält das Testsignal nicht. Der Schwellwert, ab dem eine Spitze
-    als Weg zählt (9 dB über dem Rauschen der Messung, höchstens 24 dB unter dem stärksten),
-    ist ein Startwert.
+    nachgefüllt wird; das Spektrum ist dadurch ein bis zwei Abfragen alt. Der Schwellwert,
+    ab dem eine Spitze als Weg zählt (9 dB über dem Rauschen der Messung, höchstens 24 dB
+    unter dem stärksten), ist ein Startwert.
+22. **Senderkennungen: nur die stärksten, und noch nicht am Antennensignal gesehen.** Was
+    welle-cli selbst als TII meldet, ist am Empfangsort unbrauchbar (es nennt zur
+    Unterkennung 2 jedes Muster). Das Gateway wertet deshalb das Nullsymbol selbst aus. Der
+    Decoder gibt davon nur das Betragsspektrum heraus, und zwar eines Fensters, das rund 200
+    Abtastwerte zu früh beginnt und deshalb das Ende des vorherigen Symbols enthält. Im Test
+    gegen den echten Decoder (Testsignal mit fünf Sendern bei 0, −4, −6, −9 und −14 dB)
+    wurden die drei stärksten erkannt, die beiden schwächsten nicht, ohne Falschmeldung.
+    Teilen sich zwei etwa gleich starke Sender eine Unterkennung, lässt sich ohne
+    Senderliste nicht sagen, welche es sind. Ob TII tatsächlich nur in jedem zweiten
+    Nullsymbol liegt, wie die Auswertung annimmt, ist am Signal zu bestätigen (für den
+    anderen Fall gibt es einen Rückfall). Die Zuordnung der Empfangswege über die Laufzeit
+    ist geprüft, hängt aber an einer Senderliste, die der Betreiber pflegt: Eine offene,
+    amtliche Liste mit TII-Kennungen und Koordinaten wurde nicht gefunden.
 
 ## Empfohlene Reihenfolge
 

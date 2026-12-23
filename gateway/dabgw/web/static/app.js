@@ -6,7 +6,7 @@
 
 const { lineChart, lockStrip, fmtNumber, hideTooltip, sparkline } = window.DabCharts;
 const { areaMap } = window.DabMap;
-const { spectrumScope, impulseScope, phaseDial } = window.DabScope;
+const { spectrumScope, impulseScope, phaseDial, tiiRaster } = window.DabScope;
 const root = document.getElementById("view");
 const state = { ns: "live", session: null, tz: "Europe/Berlin", cleanup: [] };
 
@@ -458,28 +458,34 @@ async function pageDashboard(view) {
 
 // ---------------------------------------------------------------- RF analysis
 
-// Live picture of the signal: spectrum with waterfall, phase dial, impulse response. One
-// request per second while the page is in front; it stops by itself after a while, so a
-// forgotten tab does not keep asking the decoder for ever.
+// Live picture of the signal: spectrum with waterfall, phase dial, impulse response, and the
+// transmitters of the network. One request per second while the page is in front; it stops
+// by itself after a while, so a forgotten tab does not keep asking the decoder for ever.
 function liveSignal(view) {
   const INTERVAL_MS = 1000, LIMIT_MS = 5 * 60 * 1000;
   const state_ = h("span", { class: "muted", id: "signal-state", role: "status" });
   const toggle = h("button", { type: "button", id: "signal-toggle", text: "anhalten" });
   const note = h("p", { class: "note" });
-  const specBox = h("div"), specFacts = h("p", { class: "facts" });
+  const specBox = h("div"), specFacts = h("p", { class: "facts" }), fallNote = h("span");
+  const spanSeg = h("div", { class: "segmented", role: "group", "aria-label": "Zeitraum des Wasserfalls", hidden: true });
   const dialBox = h("div", { class: "dial" }), dialFacts = h("p", { class: "facts" });
   const cirBox = h("div"), cirFacts = h("div", { class: "paths" });
+  const tiiBox = h("div"), tiiFacts = h("div"), siteMapBox = h("div"), siteTable = h("div");
   const body = h("div", { class: "signal", hidden: true },
-    h("div", {}, h("h3", { text: "Spektrum und Wasserfall" }), specBox,
-      h("div", { class: "ramp" }, "schwach", h("i", {}), "stark", h("span", { text: "· Wasserfall: jede Zeile eine Sekunde, oben die neueste" })), specFacts),
+    h("div", {}, h("div", { class: "row" }, h("h3", { text: "Spektrum und Wasserfall" }), h("span", { class: "spacer" }), spanSeg), specBox,
+      h("div", { class: "ramp" }, "schwach", h("i", {}), "stark", fallNote), specFacts),
     h("div", {}, h("h3", { text: "Phasenlage der Träger" }), dialBox, dialFacts),
-    h("div", { class: "span" }, h("h3", { text: "Impulsantwort: auf welchen Wegen das Signal eintrifft" }), cirBox, cirFacts));
+    h("div", { class: "span" }, h("h3", { text: "Impulsantwort: auf welchen Wegen das Signal eintrifft" }), cirBox, cirFacts),
+    h("div", { class: "span" }, h("h3", { text: "Sender des Gleichwellennetzes" }),
+      h("div", { class: "sites" }, h("div", {}, tiiBox, tiiFacts), siteMapBox), siteTable));
   const card = h("div", { class: "card" },
     h("div", { class: "row" }, h("h2", { text: "Live-Signal" }), state_, h("span", { class: "spacer" }),
       h("a", { href: "/api/ui/rf/signal", download: "signal.json", text: "Momentaufnahme (JSON)" }), toggle),
     note, body);
 
   let scopes = null, running = true, busy = false, since = Date.now(), timer = null, idle = 0;
+  let siteMap = null, siteKey = "", wantHistory = true;
+
   // A path counts once it shows in three of the last five pictures: single pictures are
   // noisy, and a list that changes every second makes the page jump.
   const recent = [];
@@ -498,6 +504,95 @@ function liveSignal(view) {
       .map((g) => ({ delay_km: g.delay_km, delay_us: g.delay_us, db: g.sum / g.n })).sort((a, b) => a.delay_km - b.delay_km);
   }
 
+  // The past of the waterfall, kept by the gateway while nobody was looking.
+  async function loadHistory() {
+    wantHistory = false;
+    let past;
+    try { past = await api("/api/ui/rf/waterfall"); } catch (_e) { return; } // an older gateway has none: the waterfall then starts now
+    if (!scopes || !past.rows) return;
+    const range = past.db_max - past.db_min;
+    const rows = past.rows.map(([at, text]) => {
+      const raw = atob(text), db = new Float32Array(raw.length);
+      for (let i = 0; i < raw.length; i++) db[i] = past.db_min + (raw.charCodeAt(i) / 255) * range;
+      return { at: at * 1000, db };
+    });
+    scopes.spectrum.setHistory(rows, past.step_s);
+    const spans = scopes.spectrum.spans();
+    const choices = [spans.shortest, spans.shortest * 6].filter((m, i) => i === 0 || past.step_s > 0);
+    spanSeg.hidden = choices.length < 2;
+    setChildren(spanSeg, choices.map((minutes) => h("button", {
+      type: "button", class: "seg" + (minutes === spans.minutes ? " on" : ""), text: minutes >= 60 ? `${fmtNumber(minutes / 60, 0)} h` : `${fmtNumber(minutes, 0)} min`,
+      onclick: (event) => {
+        scopes.spectrum.setSpan(minutes);
+        for (const button of spanSeg.children) button.classList.toggle("on", button === event.currentTarget);
+        describeFall();
+      },
+    })));
+    describeFall();
+  }
+  function describeFall() {
+    const spans = scopes.spectrum.spans(), perRow = (spans.minutes * 60) / 120;
+    fallNote.textContent = `· Wasserfall: jede Zeile ${fmtNumber(perRow, 0)} s, oben die neueste`;
+  }
+
+  function showSites(s) {
+    const site = s.site || { transmitters: [], paths: {}, unlisted: [], problems: [], listed: 0 };
+    const tii = s.tii;
+    const nameOf = (code) => { const t = site.transmitters.find((x) => x.code === code); return t ? `${code} ${t.name}` : code; };
+    const two = (n) => String(n).padStart(2, "0");
+    if (tii) {
+      scopes.tii.update(tii);
+      const codes = tii.codes.map((c) => `${two(c.main)}/${two(c.sub)}`);
+      setChildren(tiiFacts,
+        h("p", { class: "facts" }, "Erkannte Kennungen (Haupt/Unter): ",
+          codes.length ? h("b", { text: codes.map(nameOf).join(" · ") }) : "keine", ".",
+          tii.pictures < tii.wanted ? ` Die Auswertung sammelt noch (${tii.pictures} von ${tii.wanted} Nullsymbolen).` : ""),
+        tii.shared.map((x) => h("p", { class: "facts", text: `Unterkennung ${x.sub}: ${x.blocks.length} Blöcke belegt – mehrere Sender teilen sie sich. `
+          + (site.transmitters.some((t) => t.received === "possible") ? `Aus der Senderliste passen: ${site.transmitters.filter((t) => t.received === "possible" && t.code.endsWith("/" + two(x.sub))).map((t) => `${t.code} ${t.name}`).join(", ") || "keiner"}.`
+            : `Es passen ${x.candidates.length} Hauptkennungen; welche es sind, sagt erst eine Senderliste.`) })),
+        h("p", { class: "facts", text: "Jeder Sender belegt im Nullsymbol vier von acht Blöcken in der Spalte seiner Unterkennung; welche vier, ist seine Hauptkennung. "
+          + "Sichtbar sind auf diesem Weg nur die stärksten Sender – wer mehr als etwa 8 dB unter dem stärksten liegt, geht im Rest unter." }));
+    } else {
+      setChildren(tiiFacts, h("p", { class: "facts", text: "Senderkennungen: Die Auswertung braucht einige Nullsymbole und beginnt gleich." }));
+    }
+
+    // Names, distances, map: as far as a list of transmitters and the position of the antenna are known.
+    const located = !!site.location, listed = site.listed > 0;
+    const problems = (site.problems || []).map((text) => h("p", { class: "note warn", text }));
+    if (!listed || !located) {
+      if (siteMap) { siteMap.remove(); siteMap = null; siteKey = ""; }
+      setChildren(siteMapBox, problems, h("p", { class: "note" },
+        !listed ? "Für Namen, Entfernungen und eine Karte braucht das Gateway eine Liste der Sender dieses Ensembles: die Datei config/transmitters.csv (Vorlage: config/transmitters.example.csv). Eine Liste liefert es nicht mit. " : "",
+        !located ? "Für Entfernung, Richtung und die Zuordnung der Empfangswege fehlt der Standort der Antenne (Einstellungen → Standort)." : "",
+        site.unlisted && site.unlisted.length && listed ? ` Empfangen, aber nicht in der Liste: ${site.unlisted.join(", ")}.` : ""));
+    } else {
+      const assigned = new Set(Object.values(site.paths || {}).map((m) => m.name));
+      const key = JSON.stringify([site.location, site.transmitters.map((t) => [t.name, t.lat, t.lon, t.received !== "no" || assigned.has(t.name)])]);
+      if (key !== siteKey) {
+        siteKey = key;
+        const sites = { receiver: site.location, transmitters: site.transmitters.map((t) => ({ name: t.name, lat: t.lat, lon: t.lon, heard: t.received !== "no" || assigned.has(t.name) })) };
+        if (siteMap) siteMap.setSites(sites);
+        else { setChildren(siteMapBox, problems); areaMap(siteMapBox, { sites }).then((handle) => { siteMap = handle; if (handle) state.cleanup.push(() => handle.remove()); }); }
+      }
+    }
+    if (listed) {
+      const pathOf = {};
+      for (const index in site.paths || {}) pathOf[site.paths[index].name] = site.paths[index];
+      setChildren(siteTable, table([
+        { title: "Sender", render: (t) => h("span", { class: t.received !== "no" || pathOf[t.name] ? "strong" : null, text: t.name }) },
+        { title: "Kennung", render: (t) => t.code || "" },
+        { title: "Entfernung", num: true, optional: true, render: (t) => (t.distance_km === undefined ? "" : `${fmtNumber(t.distance_km, 1)} km`) },
+        { title: "Richtung", optional: true, render: (t) => (t.bearing_deg === undefined ? "" : `${t.direction} (${t.bearing_deg}°)`) },
+        { title: "Leistung", num: true, optional: true, render: (t) => (t.erp_kw ? `${fmtNumber(t.erp_kw, 1)} kW` : "") },
+        { title: "Empfang", render: (t) => (t.received === "identified" ? chip("good", `Kennung empfangen (${signed(t.tii_db, 1)} dB)`)
+          : t.received === "possible" ? chip("unknown", "Kennung möglich")
+          : pathOf[t.name] ? chip("info", "nach Laufzeit zugeordnet") : h("span", { class: "muted", text: "nicht erkannt" })) },
+      ], site.transmitters, null, true),
+      site.basis === "geometry" ? h("p", { class: "facts", text: "Die Zuordnung der Empfangswege beruht hier allein auf den Laufzeitunterschieden und den Entfernungen aus der Liste – ohne empfangene Kennung. Sie stimmt nur, wenn die Sender ohne eigene Verzögerung betrieben werden oder diese in der Liste steht." }) : null);
+    } else setChildren(siteTable);
+    return site;
+  }
+
   function show(s) {
     if (!s.available) {
       idle = 4; // nothing to draw: ask again in five seconds, not in one
@@ -510,13 +605,15 @@ function liveSignal(view) {
     body.hidden = false;
     body.classList.remove("held");
     // Created with the first picture: only now the boxes have their width.
-    if (!scopes) scopes = { spectrum: spectrumScope(specBox), dial: phaseDial(dialBox), impulse: impulseScope(cirBox) };
+    if (!scopes) scopes = { spectrum: spectrumScope(specBox), dial: phaseDial(dialBox), impulse: impulseScope(cirBox), tii: tiiRaster(tiiBox) };
     state_.textContent = `Stand ${fmtTime(s.at, false)} · jede Sekunde neu`;
     if (s.spectrum) {
       scopes.spectrum.update(s.spectrum, s);
+      if (wantHistory) loadHistory();
       setChildren(specFacts, "Der Block steht ", h("b", { text: `${fmtNumber(-s.spectrum.floor_db, 1)} dB` }),
         ` über dem Rauschen daneben. Mitte ${s.frequency_hz ? fmtNumber(s.frequency_hz / 1e6, 3) + " MHz" : NA}${s.channel ? " (Kanal " + s.channel + ")" : ""}, `
-        + `Blockbreite ${fmtNumber(s.spectrum.block_hz / 1e6, 3)} MHz. Pegel relativ: 0 dB ist der mittlere Pegel im Block, der Empfänger ist nicht kalibriert.`);
+        + `Blockbreite ${fmtNumber(s.spectrum.block_hz / 1e6, 3)} MHz. Kräftige Linie: gleitendes Mittel; gepunktet: Höchstwert der letzten Minute; blass: dieser Augenblick. `
+        + "Pegel relativ: 0 dB ist der mittlere Pegel im Block, der Empfänger ist nicht kalibriert.");
     } else specFacts.textContent = "Spektrum: vom Decoder gerade nicht geliefert.";
     if (s.constellation) {
       scopes.dial.update(s.constellation);
@@ -524,24 +621,26 @@ function liveSignal(view) {
         ` (reines Rauschen: ${fmtNumber(s.constellation.noise_rms_deg, 0)}°). Vier scharfe Strahlen sind ein sauberes Signal. `
         + "Winkel: Phasensprung eines Trägers; Abstand von der Mitte: Zeitpunkt im Rahmen.");
     } else dialFacts.textContent = "Phasenlage: nicht verfügbar – der Decoder ist nicht synchronisiert.";
+    const site = showSites(s);
     if (s.impulse) {
       const paths = steadyPaths(s.impulse.paths);
       scopes.impulse.update(s.impulse, paths);
-      const tii = s.tii || [];
+      // Which transmitter a path belongs to, where list and position allow to say so.
+      const senders = {};
+      s.impulse.paths.forEach((p, index) => { if (site.paths && site.paths[index]) senders[p.delay_km] = site.paths[index]; });
+      const sender = (p) => { const key = Object.keys(senders).find((km) => Math.abs(Number(km) - p.delay_km) <= 0.3); return key === undefined ? null : senders[key]; };
       setChildren(cirFacts,
         h("div", {}, table([
           { title: "Weg", render: (p) => (p.delay_km === 0 ? "stärkster" : p.delay_km < 0 ? "früher" : "später") },
           { title: "Laufzeitunterschied", num: true, render: (p) => `${signed(p.delay_km, 1)} km` },
           { title: "Laufzeit", num: true, render: (p) => `${signed(p.delay_us, 0)} µs` },
           { title: "Pegel", num: true, render: (p) => `${signed(p.db, 1)} dB` },
+          { title: "Sender", optional: true, render: (p) => { const m = sender(p); return m ? `${m.name}${Math.abs(m.miss_km) >= 0.5 ? ` (${signed(m.miss_km, 1)} km neben der Erwartung)` : ""}` : ""; } },
         ], paths, null, true)),
         h("div", {},
           h("p", { class: "facts", text: `Jeder Punkt ist ein Weg, auf dem dasselbe Signal ankommt: ein Sender des Gleichwellennetzes oder eine Reflexion. `
             + `Was bis ${fmtNumber(s.impulse.guard_km, 0)} km (246 µs) nach dem ersten Weg eintrifft, liegt im Schutzintervall und verstärkt den Empfang, statt ihn zu stören. `
-            + `Rauschen der Messung: ${fmtNumber(s.impulse.floor_db, 0)} dB.` }),
-          h("p", { class: "facts" }, "Senderkennungen (TII, Comb/Pattern): ",
-            tii.length ? tii.map((x) => `${x.comb}/${x.pattern}`).join(" · ") : "keine empfangen",
-            ". Das ist keine Standortbestimmung.")));
+            + `Rauschen der Messung: ${fmtNumber(s.impulse.floor_db, 0)} dB.` })));
     } else setChildren(cirFacts, h("p", { class: "facts", text: "Impulsantwort: vom Decoder gerade nicht geliefert." }));
   }
 
@@ -1156,25 +1255,44 @@ async function pageTools(view) {
 // ---------------------------------------------------------------- settings
 
 const SETTING_LABELS = {
-  "gateway.gateway_id": "Gateway-ID (an den Bot-Token gebunden)",
-  "decoder.channel": "DAB-Kanal", "decoder.gain": "Gain (auto oder Stufenindex des Tuners)", "decoder.ppm": "Frequenzkorrektur ppm",
-  "decoder.device": "SDR-Seriennummer oder Index", "decoder.service_sid": "ASA-Dienst SId (hex, leer = über Label)",
-  "decoder.service_label": "ASA-Dienst Label", "bot.enabled": "Übergabe an den Bot aktiv", "bot.url": "Hessenbot-Basis-URL",
-  "bot.ca_file": "TLS-CA-Datei (Pfad im Container)", "bot.status_interval_s": "Statusintervall s",
-  "aux.mode": "AUX-Modus", "aux.url": "AUX-URL", "aux.timeout_s": "AUX-Timeout s", "aux.max_utf8_bytes": "Bytebudget gesamt (160-200)",
-  "aux.reserved_utf8_bytes": "davon Reserve für den Bot", "recording.audio_enabled": "Audio zu Alarmen aufzeichnen",
-  "recording.fic_enabled": "FIC-Mitschnitt zu Alarmen", "recording.artifact_quota_mb": "Kontingent Aufzeichnungen MB",
-  "retention.alerts_days": "Warnungen aufbewahren (Tage)", "retention.function_test_days": "ASA-Funktionstest aufbewahren (Tage)", "retention.decoder_events_days": "Decoder-Ereignisse (Tage)",
-  "retention.rf_detail_days": "RF-Detailwerte (Tage)", "retention.rf_rollup_days": "RF-Minutenwerte (Tage)",
-  "retention.delivery_log_days": "Zustellprotokoll (Tage)", "retention.min_free_mb": "Mindestens frei MB", "ui.timezone": "Zeitzone der Anzeige",
-  "ui.map_tile_url": "Kartenkacheln hell (…/{z}/{x}/{y}.png, leer = nur Umrisse)", "ui.map_tile_url_dark": "Kartenkacheln dunkel (leer = wie hell)",
+  "gateway.gateway_id": "Gateway-ID",
+  "decoder.channel": "DAB-Kanal", "decoder.gain": "Verstärkung (Gain)", "decoder.ppm": "Frequenzkorrektur in ppm",
+  "decoder.device": "Welcher SDR-Stick", "decoder.service_sid": "Warndienst: Service-ID (SId)",
+  "decoder.service_label": "Warndienst: Name",
+  "receiver.location": "Standort der Antenne",
+  "bot.enabled": "Übergabe aktiv", "bot.url": "Adresse des Empfängers (Hessenbot)",
+  "bot.ca_file": "Eigene Zertifizierungsstelle (CA-Datei)", "bot.status_interval_s": "Zustandsmeldung alle … Sekunden",
+  "aux.mode": "Betriebsart", "aux.url": "Adresse des Processors", "aux.timeout_s": "Wartezeit in Sekunden",
+  "aux.max_utf8_bytes": "Länge einer Funknachricht in Bytes", "aux.reserved_utf8_bytes": "davon Reserve für den Empfänger",
+  "recording.audio_enabled": "Ansage mitschneiden", "recording.fic_enabled": "Steuerdaten (FIC) mitschneiden",
+  "recording.artifact_quota_mb": "Platz für Mitschnitte in MB",
+  "retention.alerts_days": "Warnungen", "retention.function_test_days": "ASA-Funktionstest",
+  "retention.decoder_events_days": "Rohereignisse", "retention.rf_detail_days": "RF-Messwerte im Sekundentakt",
+  "retention.rf_rollup_days": "RF-Messwerte im Minutentakt", "retention.delivery_log_days": "Zustellprotokoll",
+  "retention.min_free_mb": "Mindestens frei in MB",
+  "ui.timezone": "Zeitzone der Anzeige", "ui.map_tile_url": "Kartenhintergrund hell", "ui.map_tile_url_dark": "Kartenhintergrund dunkel",
 };
+
+const SETTING_GROUPS = {
+  gateway: ["Gateway", ""],
+  decoder: ["Empfang", "Was der Stick empfängt. Eine Änderung an den mit * markierten Werten startet den Decoder neu; der Empfang setzt dabei einige Sekunden aus."],
+  receiver: ["Standort", "Freiwillig. Nur für die Senderanzeige der RF-Analyse."],
+  bot: ["Übergabe an den Empfänger", "Wohin die Warnungen gemeldet werden. Der Empfang läuft unabhängig davon weiter."],
+  aux: ["AUX-Processor", "Kurztext-Vorschläge. Ohne ihn fehlt nichts."],
+  recording: ["Aufzeichnung", "Was zu einer Alarmmeldung zusätzlich aufgehoben wird."],
+  retention: ["Aufbewahrung in Tagen", "Älteres wird einmal täglich gelöscht."],
+  ui: ["Anzeige", ""],
+};
+const AUX_MODE_CHOICE = { disabled: "aus", enabled_shadow: "Schattenbetrieb – Ergebnis bleibt hier", enabled: "aktiv – Ergebnis wird übergeben" };
 
 const secretState = (set) => (set ? chip("good", "gesetzt") : chip("unknown", "nicht gesetzt"));
 // Values that only the configuration file can change, under the names they have in that file.
-function fixedSettings(fixed) {
-  const dl = h("dl", { class: "kv" });
-  for (const key of Object.keys(fixed)) add(dl, h("dt", {}, h("code", { text: key })), h("dd", { text: String(fixed[key]) }));
+function fixedSettings(fixed, help) {
+  const dl = h("dl", { class: "kv form" });
+  for (const key of Object.keys(fixed)) {
+    add(dl, h("dt", {}, h("code", { text: key }), help[key] ? h("div", { class: "help", text: help[key] }) : null),
+      h("dd", { text: String(fixed[key]) }));
+  }
   return dl;
 }
 
@@ -1182,22 +1300,33 @@ async function pageSettings(view) {
   let data;
   try { data = await api("/api/ui/settings"); } catch (error) { add(view, errorNote(error)); return; }
   const inputs = {};
+  const help = data.help || {}; // explanations come with the values: they belong to the configuration
   const message = h("p", { class: "note", role: "status" });
-  const groups = { gateway: "Gateway", decoder: "Empfang", bot: "Hessenbot", aux: "AUX-Processor", recording: "Aufzeichnung", retention: "Aufbewahrung", ui: "Anzeige" };
   const form = h("form", { onsubmit: save });
-  for (const prefix in groups) {
-    const card = h("div", { class: "card" }, h("h2", { text: groups[prefix] }));
+  const shown = (value) => (value === "" ? "leer" : typeof value === "boolean" ? (value ? "ein" : "aus") : String(value));
+  for (const prefix in SETTING_GROUPS) {
+    const keys = Object.keys(data.values).filter((k) => k.startsWith(prefix + "."));
+    if (!keys.length) continue;
+    const [title, intro] = SETTING_GROUPS[prefix];
+    const card = h("div", { class: "card" }, h("h2", { text: title }), intro ? h("p", { class: "muted", text: intro }) : null);
     const grid = h("div", { class: "kv form" });
-    for (const key of Object.keys(data.values).filter((k) => k.startsWith(prefix + "."))) {
+    for (const key of keys) {
       const value = data.values[key];
       let input;
       if (typeof value === "boolean") input = h("input", { type: "checkbox", checked: value, disabled: !data.editable });
-      else if (key === "aux.mode") input = h("select", { disabled: !data.editable }, ["disabled", "enabled_shadow", "enabled"].map((m) => h("option", { value: m, text: m, selected: m === value })));
-      else input = h("input", { type: "text", value: String(value), disabled: !data.editable });
+      else if (key === "aux.mode") input = h("select", { disabled: !data.editable }, Object.keys(AUX_MODE_CHOICE).map((m) => h("option", { value: m, text: AUX_MODE_CHOICE[m], selected: m === value })));
+      else if (key === "decoder.channel" && data.channels) {
+        input = h("select", { disabled: !data.editable }, data.channels.map((c) =>
+          h("option", { value: c.id, text: `${c.id} · ${fmtNumber(c.hz / 1e6, 3)} MHz`, selected: c.id === value })));
+      } else input = h("input", { type: "text", value: String(value), disabled: !data.editable, spellcheck: "false", autocomplete: "off" });
       inputs[key] = { input, original: value };
-      const label = SETTING_LABELS[key] || key;
-      add(grid, h("dt", {}, h("label", { for: `s-${key}`, text: label + (data.reception_affecting.includes(key) ? " *" : "") })), h("dd", {}, input));
       input.id = `s-${key}`;
+      const preset = data.defaults ? data.defaults[key] : undefined;
+      add(grid,
+        h("dt", {}, h("label", { for: `s-${key}`, text: (SETTING_LABELS[key] || key) + (data.reception_affecting.includes(key) ? " *" : "") }),
+          help[key] ? h("div", { class: "help", text: help[key] }) : null),
+        h("dd", {}, input,
+          preset !== undefined && preset !== value ? h("div", { class: "help", text: `geändert – Voreinstellung: ${shown(preset)}` }) : null));
     }
     card.appendChild(grid);
     form.appendChild(card);
@@ -1225,7 +1354,7 @@ async function pageSettings(view) {
     try {
       const result = await api("/api/ui/settings", { method: "PUT", body: { values } });
       message.className = "note";
-      message.textContent = `Gespeichert: ${result.changed.join(", ") || "nichts geändert"}${result.reception_interrupted ? " - Empfang wird kurz unterbrochen" : ""}${result.warning ? " - " + result.warning : ""}`;
+      message.textContent = `Gespeichert: ${result.changed.map((k) => SETTING_LABELS[k] || k).join(", ") || "nichts geändert"}${result.reception_interrupted ? " - Empfang wird kurz unterbrochen" : ""}${result.warning ? " - " + result.warning : ""}`;
       for (const key in values) inputs[key].original = values[key];
       if ("ui.timezone" in values) state.tz = values["ui.timezone"];
     } catch (error) {
@@ -1241,7 +1370,9 @@ async function pageSettings(view) {
       ["Bot-Token", secretState(data.secrets.bot_token)], ["Admin-Passwort", secretState(data.secrets.admin_password)],
       ["Lese-Passwort", secretState(data.secrets.viewer_password)]]),
       h("p", { class: "muted", text: "Secrets werden als Dateien bereitgestellt (siehe Betriebshandbuch) und erscheinen weder hier noch in Logs oder Exporten." })),
-    h("div", { class: "card" }, h("h2", { text: "Nur per Konfigurationsdatei" }), fixedSettings(data.fixed)),
+    h("div", { class: "card" }, h("h2", { text: "Nur per Konfigurationsdatei" }),
+      h("p", { class: "muted", text: "Diese Werte stehen in config/gateway.toml und gelten nach einem Neustart des Gateways. Sie sind hier nicht änderbar, weil ein Versehen den Empfang oder die Absicherung der Übergabe treffen würde." }),
+      fixedSettings(data.fixed, data.help || {})),
     h("div", { class: "card" }, h("h2", { text: "Aktionen" }), h("div", { class: "row" },
       isAdmin() ? h("button", { type: "button", text: "Bot-Verbindung testen", onclick: async () => { try { const r = await api("/api/ui/bot/test", { method: "POST", body: {} }); action.textContent = `${r.ok ? "OK" : "Fehlgeschlagen"}: ${r.detail}`; } catch (error) { action.textContent = error.message; } } }) : null,
       isAdmin() ? h("button", { type: "button", class: "danger", text: "Decoder neu starten", onclick: async () => { if (!confirm("Der Empfang wird kurz unterbrochen. Decoder neu starten?")) return; try { const r = await api("/api/ui/decoder/restart", { method: "POST", body: {} }); action.textContent = r.detail; } catch (error) { action.textContent = error.message; } } }) : null,

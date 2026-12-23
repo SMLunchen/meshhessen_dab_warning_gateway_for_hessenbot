@@ -59,6 +59,7 @@ MAX_RESTARTS_PER_HOUR = 3
 # at most this often, and a slow answer is given up on quickly.
 SIGNAL_MIN_INTERVAL_S = 0.7
 SIGNAL_TIMEOUT_S = 2.0
+SIGNAL_HISTORY_ROWS = 720  # one hour at the default step of five seconds
 
 
 class _ServiceStream:
@@ -113,6 +114,10 @@ class WelleAdapter:
         self._signal_mono = 0.0
         self._signal_lock = asyncio.Lock()
         self.signal_rounds = 0  # how often the decoder was actually asked
+        self._tii_pictures: deque[list[list[float]]] = deque(maxlen=signalview.TII_PICTURES)
+        # Spectra of the last hour for the waterfall: (unix time, one byte per bin).
+        self.signal_history: deque[tuple[float, bytes]] = deque(maxlen=SIGNAL_HISTORY_ROWS)
+        self._history_mono = 0.0
 
         pipeline.lifecycle.on_open.append(self._alert_opened)
         pipeline.lifecycle.on_end.append(self._alert_ended)
@@ -134,6 +139,7 @@ class WelleAdapter:
             asyncio.create_task(self._fic_loop(), name="welle-fic"),
             asyncio.create_task(self._mux_loop(), name="welle-mux"),
             asyncio.create_task(self._tick_loop(), name="welle-tick"),
+            asyncio.create_task(self._signal_history_loop(), name="welle-signal-history"),
         ]
         try:
             await asyncio.gather(*self._tasks)
@@ -499,16 +505,24 @@ class WelleAdapter:
             if self._client is None:
                 return {"available": False, "reason": "Die Verbindung zum Decoder ist noch nicht aufgebaut."}
             self.signal_rounds += 1
-            parts = await asyncio.gather(*(self._signal_part(name) for name in ("spectrum", "impulseresponse", "constellation")))
+            parts = await asyncio.gather(
+                *(self._signal_part(name) for name in ("spectrum", "nullspectrum", "impulseresponse", "constellation"))
+            )
             raw = dict(parts)
+            spectrum = signalview.spectrum(signalview.floats(raw["spectrum"], signalview.T_U))
+            self._remember(spectrum, raw["nullspectrum"])
             snapshot: dict[str, Any] = {
                 "available": True,
                 "at": rfc3339_ms(self.pipeline.clock.now()),
                 "sample_rate_hz": signalview.SAMPLE_RATE_HZ,
-                "spectrum": signalview.spectrum(signalview.floats(raw["spectrum"], signalview.T_U)),
+                "spectrum": spectrum,
                 "impulse": signalview.impulse(signalview.floats(raw["impulseresponse"], signalview.T_U)),
                 "constellation": signalview.constellation(signalview.floats(raw["constellation"])),
-                "tii": [
+                # Our own reading of the null symbol. What welle-cli reports as TII is kept for
+                # comparison only: it names every pattern once two transmitters share a sub
+                # identifier, and is not shown.
+                "tii": signalview.tii(list(self._tii_pictures)),
+                "decoder_tii": [
                     {"comb": t.get("comb"), "pattern": t.get("pattern"), "delay_km": _number(t.get("delay_km")), "error": _number(t.get("error"))}
                     for t in (self._mux.get("tii") or [])[:16]
                     if isinstance(t, dict)
@@ -518,6 +532,37 @@ class WelleAdapter:
                 snapshot = {"available": False, "reason": "Der Decoder liefert gerade kein Signalbild (kein Empfang oder gerade gestartet)."}
             self._signal, self._signal_mono = snapshot, time.monotonic()
             return snapshot
+
+    def _remember(self, spectrum: dict[str, Any] | None, null_symbol: bytes | None) -> None:
+        """Keep what the pictures over time are made of: waterfall rows and null symbols."""
+        cells = signalview.tii_cells(signalview.floats(null_symbol, signalview.T_U))
+        if cells is not None:
+            self._tii_pictures.append(cells)
+        step = float(self.settings.get("decoder.signal_history_step_s"))
+        now = time.monotonic()
+        if spectrum is not None and step > 0 and now - self._history_mono >= step * 0.9:
+            self._history_mono = now
+            self.signal_history.append((self.pipeline.clock.now().timestamp(), signalview.waterfall_row(spectrum["db"])))
+
+    async def _signal_history_loop(self) -> None:
+        """A spectrum every few seconds, so that the waterfall has a past when the page opens.
+
+        Two short requests per step, and none at all while somebody is looking anyway (their
+        pictures are remembered too). Switched off with decoder.signal_history_step_s = 0.
+        """
+        while self._running:
+            step = float(self.settings.get("decoder.signal_history_step_s"))
+            await asyncio.sleep(max(1.0, step) if step > 0 else 30.0)
+            if step <= 0 or self._client is None or time.monotonic() - self._history_mono < step * 0.9:
+                continue
+            try:
+                async with self._signal_lock:
+                    parts = dict(await asyncio.gather(self._signal_part("spectrum"), self._signal_part("nullspectrum")))
+                    self._remember(signalview.spectrum(signalview.floats(parts["spectrum"], signalview.T_U)), parts["nullspectrum"])
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # diagnostics only: never let it end the adapter
+                log.debug("signal history: picture skipped", exc_info=True)
 
     async def _signal_part(self, name: str) -> tuple[str, bytes | None]:
         assert self._client is not None
