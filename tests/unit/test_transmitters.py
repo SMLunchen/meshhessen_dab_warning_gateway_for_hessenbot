@@ -107,3 +107,68 @@ def test_paths_are_assigned_by_differences_in_travel_time():
     assert tx.picture(HERE, late, None, shifted)["paths"][2]["name"] == "Ost"
     # A single path fits any transmitter: nothing is claimed.
     assert tx.picture(HERE, table(), None, [{"delay_km": 0.0, "db": 0.0}])["paths"] == {}
+
+
+# ---------------------------------------------------------------- towers as candidates
+
+FELDBERG = "Fernmeldeturm Grosser Feldberg"
+NETWORK = [FELDBERG, "Europaturm", "Fernmeldeturm Hoherodskopf", "Fernmeldeturm Dünsberg", "Sendemast Würzberg", "Sendeturm Hardberg"]
+SOMEWHERE = (50.30, 8.90)  # a made-up position between them
+
+
+def network_paths() -> tuple[dict[str, tx.Tower], list[dict]]:
+    """Paths as an antenna at SOMEWHERE would see them if these six towers sent the same signal."""
+    by_name = {tower.name: tower for tower in tx.towers()}
+    km = {name: tx.distance_km(SOMEWHERE[0], SOMEWHERE[1], by_name[name].lat, by_name[name].lon) for name in NETWORK}
+    paths = sorted(({"delay_km": round(value - km[FELDBERG], 1), "db": 0.0} for value in km.values()), key=lambda p: p["delay_km"])
+    return by_name, paths
+
+
+def test_bundled_towers_are_there_and_name_known_transmitter_sites():
+    found = tx.towers()
+    assert len(found) > 900 and all(-90 < t.lat < 90 and t.kind in ("sender", "turm") for t in found)
+    by_name = {tower.name: tower for tower in found}
+    assert by_name[FELDBERG].kind == "sender" and abs(by_name[FELDBERG].lat - 50.232) < 0.01
+    assert by_name["Europaturm"].kind == "turm"  # a tower all the same; such ones are offered after the named sites
+
+
+def test_rings_alone_do_not_name_the_strongest_transmitter():
+    """The reason why the interface asks: many sites explain all paths equally well."""
+    _, paths = network_paths()
+    site = tx.picture(SOMEWHERE, [], None, paths)
+    assert site["explanations"] >= 5 and "rings" not in site and "anchor" not in site
+    names = [entry["name"] for entry in site["nearby"]]
+    assert "Sendemast Grosser Feldberg" in names or FELDBERG in names  # one mast field counts once
+    assert [e["distance_km"] for e in site["nearby"]] == sorted(e["distance_km"] for e in site["nearby"])
+    # Too few paths to say anything at all.
+    assert tx.picture(SOMEWHERE, [], None, paths[:2])["explanations"] is None
+
+
+def test_with_the_strongest_transmitter_named_each_path_keeps_a_few_towers():
+    by_name, paths = network_paths()
+    tower = by_name[FELDBERG]
+    site = tx.picture(SOMEWHERE, [], None, paths, (tower.lat + 0.002, tower.lon))  # a click next to it
+    assert "Feldberg" in site["anchor"]["name"] and abs(site["anchor"]["distance_km"] - 32.3) < 0.3
+    assert [ring["delay_km"] for ring in site["rings"]] == [p["delay_km"] for p in paths]
+    for ring, name in zip(site["rings"], ["Europaturm", None, "Fernmeldeturm Hoherodskopf", "Fernmeldeturm Dünsberg", "Sendemast Würzberg", "Sendeturm Hardberg"]):
+        candidates = [c["name"] for c in ring["candidates"]]
+        assert 1 <= len(candidates) <= 4
+        if name:
+            assert name in candidates, (ring["delay_km"], candidates)
+        assert all(abs(c["miss_km"]) <= tx.RING_TOLERANCE_KM for c in ring["candidates"])
+    assert abs(site["rings"][1]["radius_km"] - site["anchor"]["distance_km"]) < 0.1  # the strongest path is the anchor's ring
+    # A point with no tower near is taken as it is; a path that would start behind the antenna has no candidates.
+    free = tx.picture(SOMEWHERE, [], None, paths, (50.31, 8.93))
+    assert free["anchor"]["name"] is None and free["anchor"]["distance_km"] < 3
+    assert free["rings"][0]["candidates"] == [] and free["rings"][0]["radius_km"] < 0
+
+
+def test_a_listed_transmitter_that_identifies_itself_is_the_starting_point():
+    by_name, paths = network_paths()
+    tower = by_name[FELDBERG]
+    listed = [tx.Transmitter("Feldberg (Liste)", tower.lat, tower.lon, main=12, sub=3)]
+    site = tx.picture(SOMEWHERE, listed, {"codes": [{"main": 12, "sub": 3, "db": 6.0}], "shared": []}, paths)
+    assert site["anchor"]["name"] == "Feldberg (Liste)" and site["anchor"]["kind"] == "liste"
+    assert site["rings"][3]["candidates"][0]["name"] == "Fernmeldeturm Dünsberg"
+    # Without a position there is nothing to draw rings around.
+    assert "rings" not in tx.picture(None, listed, None, paths) and "nearby" not in tx.picture(None, listed, None, paths)

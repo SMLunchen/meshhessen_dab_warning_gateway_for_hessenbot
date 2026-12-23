@@ -155,6 +155,12 @@ await evaluate(`(() => { const real = window.fetch; window.fetch = async (url, o
     tii: { cells_db: Array.from({ length: 8 }, (_, block) => Array.from({ length: 24 }, (_, sub) => (sub === 3 && [2, 3, 4, 7].includes(block) ? 6.5 : 0))),
       lit_db: 2, codes: [{ main: 12, sub: 3, db: 6.5 }], shared: [], pictures: 60, wanted: 60 },
     site: { location: { lat: 50, lon: 9 }, listed: 2, problems: [], unlisted: [], basis: 'tii',
+      // Without a named strongest transmitter the page asks for one; with one it draws the rings.
+      ...(String(url).includes('anchor=')
+        ? { anchor: { name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, kind: 'sender', distance_km: 18.1 },
+            rings: [{ delay_km: -5.9, radius_km: 12.2, candidates: [] }, { delay_km: 0, radius_km: 18.1, candidates: [{ name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, kind: 'sender', miss_km: 0 }] },
+              { delay_km: 14.6, radius_km: 32.7, candidates: [{ name: 'Fernmeldeturm Musterhöhe', lat: 49.75, lon: 9.2, kind: 'sender', miss_km: 0.2 }] }] }
+        : { explanations: 12, nearby: [{ name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, distance_km: 18.1, kind: 'sender' }] }),
       paths: { 1: { name: 'Testsender West', code: '12/03', miss_km: 0 }, 2: { name: 'Testsender Ost', code: '40/07', miss_km: 0.4 } },
       transmitters: [
         { name: 'Testsender West', code: '12/03', lat: 50.03, lon: 8.72, received: 'identified', tii_db: 6.5, distance_km: 20, bearing_deg: 280, direction: 'westlich', erp_kw: 10, delay_us: 0 },
@@ -174,6 +180,18 @@ report.signal = await evaluate(`(() => { const canvases = [...document.querySele
     codes: document.querySelector('#view .sites .facts')?.textContent || '',
     spans: [...document.querySelectorAll('#view .signal .segmented .seg')].map((b) => b.textContent),
     fall: document.querySelector('#view .ramp span')?.textContent || '' }; })()`);
+// Naming the strongest transmitter: choose it from the list, see the rings and the towers on
+// them, and take the choice back again.
+const anchorState = () => evaluate(`({ ask: !!document.getElementById('anchor-pick'), named: document.querySelector('#view .sites .anchor')?.textContent || '',
+  rings: document.querySelectorAll('#view .sites .map-ring-label').length, candidates: document.querySelector('#view .paths')?.textContent.includes('Fernmeldeturm Musterhöhe') || false })`);
+await evaluate(`window.localStorage.removeItem('dabgw.anchor')`);
+report.anchor = { before: await anchorState() };
+await evaluate(`(() => { const pick = document.getElementById('anchor-pick'); pick.value = pick.options[1].value; pick.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+await sleep(2500);
+report.anchor.chosen = await anchorState();
+await clickAt("#anchor-clear", 0.5, 0.5);
+await sleep(2000);
+report.anchor.cleared = await anchorState();
 // The waterfall has a past and two spans of time: switch to the longer one with a real click.
 await clickAt("#view .signal .segmented .seg:last-child", 0.5, 0.5);
 await sleep(600);
@@ -336,6 +354,10 @@ if (sig.canvases !== 4 || sig.painted.some((n) => n < 50)) failures.push(`live s
 if (sig.siteMaps !== 1 || sig.siteRows.length !== 2 || !sig.pathNames || !sig.codes.includes("12/03 Testsender West")) {
   failures.push(`live signal: transmitters not shown (${sig.siteMaps} maps, rows ${JSON.stringify(sig.siteRows)}, names in paths ${sig.pathNames}, "${sig.codes.slice(0, 60)}")`);
 }
+const an = report.anchor;
+if (!an.before.ask || an.before.rings !== 0) failures.push(`strongest transmitter: not asked for (${JSON.stringify(an.before)})`);
+if (an.chosen.ask || !an.chosen.named.includes("Sendemast Beispielberg") || an.chosen.rings !== 2 || !an.chosen.candidates) failures.push(`strongest transmitter: choice not shown (${JSON.stringify(an.chosen)})`);
+if (!an.cleared.ask || an.cleared.rings !== 0) failures.push(`strongest transmitter: choice not taken back (${JSON.stringify(an.cleared)})`);
 if (sig.spans.length !== 2 || !sig.fall.includes("5 s") || !sig.fallLong.includes("30 s")) failures.push(`waterfall: spans ${JSON.stringify(sig.spans)}, "${sig.fall}" -> "${sig.fallLong}"`);
 if (sig.paths !== 3 || !sig.facts.includes("dB") || !sig.state.includes("Stand")) failures.push(`live signal: figures missing (${sig.paths} paths, "${sig.facts.slice(0, 40)}", "${sig.state}")`);
 if (!sig.tooltip.includes("dB") || !sig.tooltip.includes("kHz")) failures.push(`live signal: no value under the pointer ("${sig.tooltip}")`);

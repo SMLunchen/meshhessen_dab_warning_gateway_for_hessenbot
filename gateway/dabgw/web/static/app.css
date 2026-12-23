@@ -249,7 +249,7 @@ th {
 th:first-child { border-radius: 6px 0 0 6px; }
 th:last-child { border-radius: 0 6px 6px 0; }
 tbody tr:last-child td { border-bottom: 0; }
-td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 td .sub { color: var(--text-2); font-size: 12.5px; }
 td .strong { font-weight: 600; }
 tr.clickable { cursor: pointer; }
@@ -412,8 +412,11 @@ audio { height: 34px; max-width: 100%; vertical-align: middle; }
 .signal .segmented .seg { min-height: 26px; padding: 2px 10px; font-size: 12.5px; }
 /* Transmitters: identification raster on the left, map on the right. */
 .sites { display: grid; grid-template-columns: minmax(0, 470px) minmax(0, 1fr); gap: 10px 28px; align-items: start; margin-bottom: 10px; }
-.sites .map { height: 400px; margin-bottom: 4px; }
+/* Tall enough that rings of some 90 km around the antenna still fit one zoom step closer. */
+.sites .map { height: 540px; margin-bottom: 4px; }
 .sites .note { margin: 0 0 8px; }
+.sites .anchor { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 4px 0 0; font-size: 13px; }
+.sites .anchor select { min-height: 30px; padding: 3px 8px; max-width: 100%; }
 /* Room for six paths at all times, so the page below does not move when one comes or goes. */
 .paths { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 28px; margin-top: 8px; min-height: 218px; align-content: start; }
 .paths table { width: auto; min-width: min(100%, 420px); }
@@ -433,6 +436,8 @@ audio { height: 34px; max-width: 100%; vertical-align: middle; }
 .leaflet-tooltip.map-place { background: none; border: 0; box-shadow: none; padding: 0 2px; font-size: 12px; color: var(--text); }
 .leaflet-tooltip.map-place::before { display: none; }
 .leaflet-tooltip.map-area-label { font-weight: 600; font-size: 12px; }
+.leaflet-tooltip.map-ring-label { background: var(--surface); border: 1px solid var(--border); box-shadow: none; padding: 0 5px; font-size: 11px; color: var(--text-2); }
+.leaflet-tooltip.map-ring-label::before { display: none; }
 .map-buttons { display: flex; }
 .map-buttons button {
   border: 0; border-right: 1px solid var(--border); border-radius: 0; min-height: 0; padding: 5px 9px;

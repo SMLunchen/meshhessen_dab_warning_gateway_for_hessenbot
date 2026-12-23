@@ -16,21 +16,35 @@ differences in distance show as differences in arrival time.
 That assignment is an aid, not a measurement of position: network operators delay single
 transmitters on purpose (the list has a column for it), and a reflection is a path without a
 transmitter of its own.
+
+Without a list there is still something to go by: towers. The impulse response gives the
+differences in distance only, so every path lies somewhere on a ring around the antenna
+whose radius is known up to one common amount - the distance of the strongest transmitter.
+Once that one transmitter is named (the operator usually knows it, and a click on the map
+is enough), each other path is left with the few towers that stand on its ring. Naming it
+from the rings alone does not work: tried on the bundled towers, some ten to twenty
+different choices explain all paths equally well, and with hills as candidates thousands.
 """
 
 from __future__ import annotations
 
+import bisect
 import csv
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .geo import direction, distance_km
+from .geo import DATA_DIR, direction, distance_km
 
 KM_PER_US = 0.299792458
 MATCH_TOLERANCE_KM = 1.5  # two samples of the impulse response plus a rounding of coordinates
 COLUMNS = ("main", "sub", "name", "lat", "lon", "erp_kw", "delay_us")
+RING_TOLERANCE_KM = 0.75  # how far a tower may stand off a ring and still be offered
+CANDIDATE_RANGE_KM = 160.0  # towers further away are not considered
+SAME_SITE_KM = 1.2  # towers this close together are one site (a mast field counts once)
+NEARBY_KM = 100.0  # transmitter sites offered to choose the strongest one from
 
 
 @dataclass(frozen=True)
@@ -46,6 +60,28 @@ class Transmitter:
     @property
     def code(self) -> str | None:
         return None if self.main is None or self.sub is None else f"{self.main:02d}/{self.sub:02d}"
+
+
+@dataclass(frozen=True)
+class Tower:
+    name: str
+    lat: float
+    lon: float
+    elevation_m: int | None
+    kind: str  # "sender": named as a transmitter site; "turm": any other tower
+
+
+@lru_cache(maxsize=1)
+def towers() -> tuple[Tower, ...]:
+    """Towers and masts of Germany (GeoNames, bundled). Empty if the file is missing."""
+    path = DATA_DIR / "towers.tsv"
+    if not path.is_file():
+        return ()
+    found = []
+    for line in path.read_text(encoding="utf-8").splitlines()[1:]:
+        name, lat, lon, elevation, kind = line.split("\t")
+        found.append(Tower(name, float(lat), float(lon), int(elevation) if elevation else None, kind))
+    return tuple(found)
 
 
 def _number(text: str) -> float | None:
@@ -142,11 +178,104 @@ def assign(paths: list[dict[str, Any]], candidates: list[dict[str, Any]]) -> dic
     return best[2] if best[0] >= 2 else {}
 
 
+_pool_cache: dict[Any, list[dict[str, Any]]] = {}
+
+
+def _pool(location: tuple[float, float], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Everything a path could come from: the listed transmitters and the towers around.
+
+    Sorted by range; one entry per site, a listed transmitter before a tower named as
+    transmitter site before any other tower.
+    """
+    key = (location, tuple((r["name"], r["lat"], r["lon"], r.get("range_km")) for r in rows))
+    if key in _pool_cache:
+        return _pool_cache[key]
+    found = [
+        {"name": r["name"], "lat": r["lat"], "lon": r["lon"], "kind": "liste", "code": r.get("code"),
+         "distance_km": r["distance_km"], "range_km": r["range_km"]}
+        for r in rows if r.get("distance_km") is not None and r["distance_km"] <= CANDIDATE_RANGE_KM
+    ]  # fmt: skip
+    for tower in towers():
+        if abs(tower.lat - location[0]) > 1.6:  # cheap pre-filter: 1.6 degrees of latitude are 178 km
+            continue
+        km = distance_km(location[0], location[1], tower.lat, tower.lon)
+        if km <= CANDIDATE_RANGE_KM:
+            found.append({"name": tower.name, "lat": tower.lat, "lon": tower.lon, "kind": tower.kind, "code": None,
+                          "distance_km": round(km, 1), "range_km": round(km, 2)})  # fmt: skip
+    rank = {"liste": 0, "sender": 1, "turm": 2}
+    sites: list[dict[str, Any]] = []
+    for entry in sorted(found, key=lambda e: (rank[e["kind"]], e["range_km"])):
+        if not any(abs(entry["range_km"] - other["range_km"]) <= SAME_SITE_KM
+                   and distance_km(entry["lat"], entry["lon"], other["lat"], other["lon"]) <= SAME_SITE_KM for other in sites):  # fmt: skip
+            sites.append(entry)
+    sites.sort(key=lambda e: e["range_km"])
+    _pool_cache.clear()  # one antenna, one list: no need to keep more than the current one
+    _pool_cache[key] = sites
+    return sites
+
+
+def _on_ring(pool: list[dict[str, Any]], ranges: list[float], radius: float) -> list[dict[str, Any]]:
+    """Sites that stand on the ring of that radius, the most likely first."""
+    lo = bisect.bisect_left(ranges, radius - RING_TOLERANCE_KM)
+    hi = bisect.bisect_right(ranges, radius + RING_TOLERANCE_KM)
+    rank = {"liste": 0, "sender": 1, "turm": 2}
+    hits = sorted(pool[lo:hi], key=lambda e: (rank[e["kind"]], abs(e["range_km"] - radius)))
+    return [{**e, "miss_km": round(e["range_km"] - radius, 1)} for e in hits[:4]]
+
+
+def rings(location: tuple[float, float], anchor: tuple[float, float], paths: list[dict[str, Any]],
+          pool: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:  # fmt: skip
+    """With the strongest transmitter named: where the other paths can come from.
+
+    ``anchor`` is a point on the map; a site of the pool next to it gives it a name.
+    """
+    near = min(pool, key=lambda e: distance_km(anchor[0], anchor[1], e["lat"], e["lon"]), default=None)
+    if near is not None and distance_km(anchor[0], anchor[1], near["lat"], near["lon"]) <= 1.5:
+        named = {"name": near["name"], "lat": near["lat"], "lon": near["lon"], "kind": near["kind"], "distance_km": near["range_km"]}
+    else:
+        named = {"name": None, "lat": anchor[0], "lon": anchor[1], "kind": None,
+                 "distance_km": round(distance_km(location[0], location[1], anchor[0], anchor[1]), 2)}  # fmt: skip
+    ranges = [e["range_km"] for e in pool]
+    out = []
+    for path in paths:
+        radius = named["distance_km"] + path["delay_km"]
+        out.append({
+            "delay_km": path["delay_km"], "radius_km": round(radius, 1),
+            # A path that would have to start behind the antenna: this transmitter cannot be the strongest.
+            "candidates": _on_ring(pool, ranges, radius) if radius > 0.5 else [],
+        })  # fmt: skip
+    return named, out
+
+
+def explanations(paths: list[dict[str, Any]], pool: list[dict[str, Any]]) -> int | None:
+    """How many transmitter sites, taken as the strongest, would explain every path.
+
+    The honest measure of what the rings alone can tell: with one, the strongest transmitter
+    would be found; usually it is around ten, and then nothing is found. ``None``: too few
+    paths to say anything. Only sites known as transmitter sites count, on both sides.
+    """
+    others = [p["delay_km"] for p in paths if p["delay_km"] != 0.0]
+    if len(others) < 2:
+        return None
+    senders = [e for e in pool if e["kind"] != "turm"]
+    ranges = [e["range_km"] for e in senders]
+    fitting = 0
+    for site in senders:
+        for delay in others:
+            radius = site["range_km"] + delay
+            if radius <= 0.5 or bisect.bisect_right(ranges, radius + RING_TOLERANCE_KM) <= bisect.bisect_left(ranges, radius - RING_TOLERANCE_KM):
+                break
+        else:
+            fitting += 1
+    return fitting
+
+
 def picture(
     location: tuple[float, float] | None,
     table: list[Transmitter],
     tii: dict[str, Any] | None,
     paths: list[dict[str, Any]] | None,
+    anchor: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """Everything the interface shows about transmitters, from whatever is known."""
     codes = {(code["main"], code["sub"]): code for code in (tii or {}).get("codes", [])}
@@ -187,4 +316,20 @@ def picture(
             # "tii": at least one assigned transmitter also identifies itself - the shift
             # between measured and expected travel times is then anchored, not merely fitted.
             result["basis"] = "tii" if any(m["name"] in heard for m in result["paths"].values()) else "geometry"
+    if location is not None and paths:
+        # Towers as candidates - with or without a list. Needs one transmitter to start from:
+        # the one given, or failing that the strongest listed one that identifies itself.
+        pool = _pool(location, rows)
+        if anchor is None:
+            strongest = max((r for r in rows if r["received"] == "identified"), key=lambda r: r["tii_db"], default=None)
+            anchor = (strongest["lat"], strongest["lon"]) if strongest else None
+        if anchor is not None:
+            result["anchor"], result["rings"] = rings(location, anchor, paths, pool)
+        else:
+            result["explanations"] = explanations(paths, pool)
+        # To choose the strongest transmitter from: the known sites around, nearest first.
+        result["nearby"] = [
+            {"name": e["name"], "lat": e["lat"], "lon": e["lon"], "distance_km": e["distance_km"], "kind": e["kind"]}
+            for e in pool if e["kind"] != "turm" and e["distance_km"] <= NEARBY_KM
+        ][:40]  # fmt: skip
     return result

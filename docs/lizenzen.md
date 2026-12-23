@@ -85,6 +85,7 @@ Für die Karte liegt Folgendes im Image:
 | Leaflet (Kartenbibliothek) | 1.9.4, unverändert aus dem npm-Paket (`sha512-nxS1ynzJOmOlHp+iL3FyWqK89GtNL8U8rvlMOsQdTTssxZwCXh8N2NB3GDQOL+YR3XnWyZAxwQixURb+FA74PA==`) | BSD-2-Clause, Text in `leaflet.LICENSE.txt` | `gateway/dabgw/web/static/leaflet.{js,css}` |
 | Umrisse von Ländern und Bundesländern, Umriss von Hessen | Natural Earth 1:10m und 1:50m, vereinfacht | gemeinfrei (public domain) | `gateway/dabgw/geodata/basemap.json`, `hessen.geojson` |
 | Ortsliste (rund 19 000 Orte, Deutschland ab 1 000 Einwohnern) | GeoNames `cities1000`/`cities15000`, Auszug | CC BY 4.0 – Namensnennung steht in der Fußzeile der Oberfläche | `gateway/dabgw/geodata/places.tsv` |
+| Türme und Masten in Deutschland (rund 970; Kandidaten für Senderstandorte) | GeoNames `DE`, Merkmal `S.TOWR`, Auszug | CC BY 4.0 – wie oben | `gateway/dabgw/geodata/towers.tsv` |
 
 Erzeugt mit `tools/build_geodata.py` (deterministisch, nur Standardbibliothek); die
 Rohdaten liegen nicht im Repository.

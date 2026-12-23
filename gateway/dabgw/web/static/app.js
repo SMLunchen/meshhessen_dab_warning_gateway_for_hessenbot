@@ -470,21 +470,31 @@ function liveSignal(view) {
   const spanSeg = h("div", { class: "segmented", role: "group", "aria-label": "Zeitraum des Wasserfalls", hidden: true });
   const dialBox = h("div", { class: "dial" }), dialFacts = h("p", { class: "facts" });
   const cirBox = h("div"), cirFacts = h("div", { class: "paths" });
-  const tiiBox = h("div"), tiiFacts = h("div"), siteMapBox = h("div"), siteTable = h("div");
+  const tiiBox = h("div"), tiiFacts = h("div"), siteMapBox = h("div"), siteNote = h("div"), siteTable = h("div");
   const body = h("div", { class: "signal", hidden: true },
     h("div", {}, h("div", { class: "row" }, h("h3", { text: "Spektrum und Wasserfall" }), h("span", { class: "spacer" }), spanSeg), specBox,
       h("div", { class: "ramp" }, "schwach", h("i", {}), "stark", fallNote), specFacts),
     h("div", {}, h("h3", { text: "Phasenlage der Träger" }), dialBox, dialFacts),
     h("div", { class: "span" }, h("h3", { text: "Impulsantwort: auf welchen Wegen das Signal eintrifft" }), cirBox, cirFacts),
     h("div", { class: "span" }, h("h3", { text: "Sender des Gleichwellennetzes" }),
-      h("div", { class: "sites" }, h("div", {}, tiiBox, tiiFacts), siteMapBox), siteTable));
+      h("div", { class: "sites" }, h("div", {}, tiiBox, tiiFacts), h("div", {}, siteMapBox, siteNote)), siteTable));
   const card = h("div", { class: "card" },
     h("div", { class: "row" }, h("h2", { text: "Live-Signal" }), state_, h("span", { class: "spacer" }),
       h("a", { href: "/api/ui/rf/signal", download: "signal.json", text: "Momentaufnahme (JSON)" }), toggle),
     note, body);
 
   let scopes = null, running = true, busy = false, since = Date.now(), timer = null, idle = 0;
-  let siteMap = null, siteKey = "", wantHistory = true;
+  let siteMap = null, siteMapPending = false, siteKey = "", siteKind = "", wantHistory = true;
+  // Where the viewer takes the strongest transmitter to stand ("lat,lon"). Kept in this
+  // browser only: it is an assumption of the person looking, not a property of the gateway.
+  let anchor = "";
+  try { anchor = window.localStorage.getItem("dabgw.anchor") || ""; } catch (_e) { /* storage switched off */ }
+  function setAnchor(value) {
+    anchor = value;
+    try { if (value) window.localStorage.setItem("dabgw.anchor", value); else window.localStorage.removeItem("dabgw.anchor"); } catch (_e) { /* not kept, still used */ }
+    idle = 0;
+    tick();
+  }
 
   // A path counts once it shows in three of the last five pictures: single pictures are
   // noisy, and a list that changes every second makes the page jump.
@@ -556,28 +566,63 @@ function liveSignal(view) {
       setChildren(tiiFacts, h("p", { class: "facts", text: "Senderkennungen: Die Auswertung braucht einige Nullsymbole und beginnt gleich." }));
     }
 
-    // Names, distances, map: as far as a list of transmitters and the position of the antenna are known.
+    // Names, distances, map: as far as the position of the antenna and a list of transmitters are known.
     const located = !!site.location, listed = site.listed > 0;
     const problems = (site.problems || []).map((text) => h("p", { class: "note warn", text }));
-    if (!listed || !located) {
+    const pathOf = {};
+    for (const index in site.paths || {}) pathOf[site.paths[index].name] = site.paths[index];
+    if (!located) {
       if (siteMap) { siteMap.remove(); siteMap = null; siteKey = ""; }
       setChildren(siteMapBox, problems, h("p", { class: "note" },
-        !listed ? "Für Namen, Entfernungen und eine Karte braucht das Gateway eine Liste der Sender dieses Ensembles: die Datei config/transmitters.csv (Vorlage: config/transmitters.example.csv). Eine Liste liefert es nicht mit. " : "",
-        !located ? "Für Entfernung, Richtung und die Zuordnung der Empfangswege fehlt der Standort der Antenne (Einstellungen → Standort)." : "",
-        site.unlisted && site.unlisted.length && listed ? ` Empfangen, aber nicht in der Liste: ${site.unlisted.join(", ")}.` : ""));
+        "Mit dem Standort der Antenne (Einstellungen → Standort) zeigt eine Karte, woher die Empfangswege kommen können. ",
+        listed ? "" : "Namen zu den Kennungen gibt es mit einer eigenen Senderliste: config/transmitters.csv (Vorlage: config/transmitters.example.csv)."));
+      setChildren(siteNote);
     } else {
-      const assigned = new Set(Object.values(site.paths || {}).map((m) => m.name));
-      const key = JSON.stringify([site.location, site.transmitters.map((t) => [t.name, t.lat, t.lon, t.received !== "no" || assigned.has(t.name)])]);
+      // Towers standing on a ring, once each, for the map.
+      const candidates = [], seen = new Set();
+      for (const ring of site.rings || []) for (const c of ring.candidates) if (!seen.has(c.name) && c.kind !== "liste") { seen.add(c.name); candidates.push(c); }
+      const sites = {
+        receiver: site.location,
+        transmitters: site.transmitters.map((t) => ({ name: t.name, lat: t.lat, lon: t.lon, heard: t.received !== "no" || !!pathOf[t.name] })),
+        // The ring of the strongest path runs through the chosen transmitter and needs no name.
+        rings: (site.rings || []).map((ring) => ({ radius_km: ring.radius_km, label: ring.delay_km === 0 ? "" : `${signed(ring.delay_km, 1)} km` })),
+        candidates, anchor: site.anchor || null,
+      };
+      const key = JSON.stringify(sites);
       if (key !== siteKey) {
-        siteKey = key;
-        const sites = { receiver: site.location, transmitters: site.transmitters.map((t) => ({ name: t.name, lat: t.lat, lon: t.lon, heard: t.received !== "no" || assigned.has(t.name) })) };
-        if (siteMap) siteMap.setSites(sites);
-        else { setChildren(siteMapBox, problems); areaMap(siteMapBox, { sites }).then((handle) => { siteMap = handle; if (handle) state.cleanup.push(() => handle.remove()); }); }
+        const kind = `${!!site.anchor}:${sites.transmitters.length}`; // rings appearing or going: look at all of it again
+        const refit = siteKind !== kind;
+        siteKey = key; siteKind = kind;
+        if (siteMap) siteMap.setSites(sites, refit);
+        else if (!siteMapPending) {
+          siteMapPending = true;
+          setChildren(siteMapBox, problems);
+          areaMap(siteMapBox, { sites, onPick: (lat, lon) => setAnchor(`${lat.toFixed(5)},${lon.toFixed(5)}`) }).then((handle) => {
+            siteMap = handle; siteMapPending = false; siteKey = "";
+            if (handle) state.cleanup.push(() => handle.remove());
+          });
+        }
+      }
+      // Which transmitter is the strongest one? Named by the viewer; everything else follows.
+      if (site.anchor) {
+        setChildren(siteNote, h("div", { class: "anchor" },
+          h("span", {}, "Stärkster Sender: ", h("b", { text: site.anchor.name || "gewählter Punkt" }), ` in ${fmtNumber(site.anchor.distance_km, 1)} km.`),
+          anchor ? h("button", { type: "button", class: "link", id: "anchor-clear", text: "aufheben", onclick: () => setAnchor("") }) : h("span", { class: "muted", text: "(an seiner Kennung erkannt)" })),
+          h("p", { class: "facts", text: "Die Ringe zeigen, wo die übrigen Wege herkommen können: Jeder Weg liegt um seinen Laufzeitunterschied weiter oder näher als der stärkste. "
+            + "Offene Punkte sind Türme, die auf einem Ring stehen (Liste: GeoNames) – Kandidaten, keine Feststellung. Ein Klick auf einen Punkt oder in die Karte wählt einen anderen Bezug." }));
+      } else {
+        const nearby = site.nearby || [];
+        setChildren(siteNote, h("div", { class: "anchor" },
+          h("label", { for: "anchor-pick", text: "Wo steht der stärkste Sender?" }),
+          h("select", { id: "anchor-pick", onchange: (event) => { if (event.target.value) setAnchor(event.target.value); } },
+            h("option", { value: "", text: nearby.length ? "aus den Türmen der Umgebung wählen …" : "keine Türme in der Liste" }),
+            nearby.map((n) => h("option", { value: `${n.lat},${n.lon}`, text: `${n.name} · ${fmtNumber(n.distance_km, 0)} km` }))),
+          h("span", { class: "muted", text: "oder in die Karte klicken" })),
+          h("p", { class: "facts", text: "Die Impulsantwort kennt nur Unterschiede in der Entfernung. Erst wenn ein Sender feststeht, lässt sich sagen, wo die anderen stehen können. "
+            + (site.explanations > 1 ? `Aus den Laufzeiten allein geht es nicht: ${site.explanations} Senderstandorte würden alle Wege gleich gut erklären.` : "") }));
       }
     }
     if (listed) {
-      const pathOf = {};
-      for (const index in site.paths || {}) pathOf[site.paths[index].name] = site.paths[index];
       setChildren(siteTable, table([
         { title: "Sender", render: (t) => h("span", { class: t.received !== "no" || pathOf[t.name] ? "strong" : null, text: t.name }) },
         { title: "Kennung", render: (t) => t.code || "" },
@@ -636,6 +681,10 @@ function liveSignal(view) {
           { title: "Laufzeit", num: true, render: (p) => `${signed(p.delay_us, 0)} µs` },
           { title: "Pegel", num: true, render: (p) => `${signed(p.db, 1)} dB` },
           { title: "Sender", optional: true, render: (p) => { const m = sender(p); return m ? `${m.name}${Math.abs(m.miss_km) >= 0.5 ? ` (${signed(m.miss_km, 1)} km neben der Erwartung)` : ""}` : ""; } },
+          { title: "Kandidaten auf dem Ring", optional: true, render: (p) => {
+            const ring = (site.rings || []).find((r) => Math.abs(r.delay_km - p.delay_km) <= 0.3);
+            return ring && ring.candidates.length ? ring.candidates.map((c) => c.name).join(" · ") : "";
+          } },
         ], paths, null, true)),
         h("div", {},
           h("p", { class: "facts", text: `Jeder Punkt ist ein Weg, auf dem dasselbe Signal ankommt: ein Sender des Gleichwellennetzes oder eine Reflexion. `
@@ -652,7 +701,7 @@ function liveSignal(view) {
       return;
     }
     busy = true;
-    try { show(await api("/api/ui/rf/signal")); }
+    try { show(await api("/api/ui/rf/signal" + (anchor ? `?anchor=${encodeURIComponent(anchor)}` : ""))); }
     catch (error) {
       if (error.status === 404) pause("Dieses Gateway bietet das Live-Signal noch nicht an (ältere Softwareversion).", true);
       else { note.textContent = `Live-Signal nicht abrufbar: ${error.message}`; state_.textContent = ""; }

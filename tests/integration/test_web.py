@@ -385,6 +385,12 @@ def test_position_of_the_antenna_stays_inside_the_gateway(app_client):
     assert put("").status_code == 200
 
 
+def test_bundled_towers_ship_with_the_package():
+    from dabgw import transmitters
+
+    assert (ROOT / "gateway" / "dabgw" / "geodata" / "towers.tsv").is_file() and len(transmitters.towers()) > 900
+
+
 def test_waterfall_has_no_past_without_a_decoder(app_client):
     client, _ = app_client
     login(client)

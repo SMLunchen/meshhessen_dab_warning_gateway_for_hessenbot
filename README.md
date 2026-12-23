@@ -96,7 +96,8 @@ docker compose up -d --build
 - **Sender benennen:** Aus dem Nullsymbol liest das Gateway die Kennungen (TII) der stärksten
   Sender. Mit einer eigenen Senderliste (`config/transmitters.csv`) und dem Standort der
   Antenne kommen Namen, Entfernung, Richtung, eine Karte und die Zuordnung der Empfangswege
-  zu den Sendern dazu.
+  zu den Sendern dazu. Ohne Liste zeigt die Karte, sobald der stärkste Sender gewählt ist,
+  die Ringe, auf denen die übrigen Wege liegen, und die Türme darauf als Kandidaten.
 - **ASA-Funktionstest:** Der bundesweite Testalarm auf 5C (alle fünf Minuten, Test-Standort
   in Paris) wird erkannt, gekennzeichnet und in der Liste ausgeblendet; er dient als
   Lebenszeichen und verdrängt weder Aufzeichnungen noch Warteschlange echter Warnungen.

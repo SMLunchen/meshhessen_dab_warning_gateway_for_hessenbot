@@ -44,8 +44,10 @@ function boundsOf(rings) {
 /* options: geometry (GeoJSON of the cells), label (plain-language name of that area, shown
  * next to the dot that marks a small area), point ({lat, lon}), tall (bool), onPick(lat, lon),
  * view ({center, zoom}: keep this view instead of zooming to the cells),
- * sites ({receiver: {lat, lon}, transmitters: [{name, lat, lon, heard}]}: the antenna and the
- * transmitters around it; can be replaced later with setSites of the returned handle) */
+ * sites ({receiver: {lat, lon}, transmitters: [{name, lat, lon, heard}], rings: [{radius_km,
+ * label}], candidates: [{name, lat, lon}], anchor: {lat, lon, name}}: the antenna, the
+ * transmitters around it, the rings the paths lie on and the towers standing on them; can be
+ * replaced later with setSites of the returned handle. A click on a candidate picks it. */
 async function areaMap(container, options) {
   const opts = options || {};
   container.textContent = "";
@@ -68,6 +70,8 @@ async function areaMap(container, options) {
   const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
   const colour = { land: cssVar("--map-land"), line: cssVar("--map-line"), text: cssVar("--text-2"), cell: cssVar("--series-1"), page: cssVar("--surface") };
   const maxZoom = (config && config.max_zoom) || 18;
+  // Whole zoom steps only: the check "is there a tile for what is on screen" and the tiles
+  // themselves (seams, blur) both rely on it.
   const map = L.map(box, { zoomControl: true, attributionControl: true, scrollWheelZoom: false, minZoom: 2, maxZoom, worldCopyJump: true });
   map.attributionControl.setPrefix(false);
   // Wheel zoom only after a click into the map, so that scrolling the page is not hijacked.
@@ -218,6 +222,36 @@ async function areaMap(container, options) {
       L.circleMarker(at, { radius: t.heard ? 7 : 4.5, color: colour.page, weight: 2, fillColor: t.heard ? colour.cell : colour.text, fillOpacity: 1, interactive: false })
         .bindTooltip(...named(t.name, t.heard ? "map-area-label" : "map-place", at)).addTo(siteLayer);
     }
+    // Rings: every path lies somewhere on its ring around the antenna.
+    (sites.rings || []).forEach((ring, index) => {
+      if (!here || !(ring.radius_km > 0)) return;
+      L.circle(here, { radius: ring.radius_km * 1000, color: colour.cell, weight: 1.5, opacity: 0.7, dashArray: "2 5", fill: false, interactive: false }).addTo(siteLayer);
+      // Its name sits on the ring, each one at another bearing so that they do not collide.
+      const bearing = ((25 + index * 47) % 360) * Math.PI / 180, d = ring.radius_km / 6371;
+      const lat1 = here[0] * Math.PI / 180, lon1 = here[1] * Math.PI / 180;
+      const lat2 = Math.asin(Math.sin(lat1) * Math.cos(d) + Math.cos(lat1) * Math.sin(d) * Math.cos(bearing));
+      const lon2 = lon1 + Math.atan2(Math.sin(bearing) * Math.sin(d) * Math.cos(lat1), Math.cos(d) - Math.sin(lat1) * Math.sin(lat2));
+      if (ring.label) {
+        const span = document.createElement("span");
+        span.textContent = ring.label;
+        L.circleMarker([lat2 * 180 / Math.PI, lon2 * 180 / Math.PI], { radius: 0.1, opacity: 0, fillOpacity: 0, interactive: false })
+          .bindTooltip(span, { permanent: true, direction: "center", className: "map-ring-label" }).addTo(siteLayer);
+      }
+      points.push([here[0] + ring.radius_km / 111.2, here[1]], [here[0] - ring.radius_km / 111.2, here[1]]);
+    });
+    // Towers that stand on a ring: small open dots, the name on hovering, a click picks one.
+    for (const c of sites.candidates || []) {
+      const span = document.createElement("span");
+      span.textContent = c.name;
+      const dot = L.circleMarker([c.lat, c.lon], { radius: 5, color: colour.cell, weight: 2, fillColor: colour.page, fillOpacity: 1 })
+        .bindTooltip(span, { direction: "top", offset: [0, -6] }).addTo(siteLayer);
+      if (opts.onPick) dot.on("click", (event) => { L.DomEvent.stop(event); opts.onPick(c.lat, c.lon); });
+    }
+    if (sites.anchor) {
+      L.circleMarker([sites.anchor.lat, sites.anchor.lon], { radius: 9, color: colour.cell, weight: 3, fillColor: colour.page, fillOpacity: 1, interactive: false })
+        .bindTooltip(...named(sites.anchor.name || "gewählter Punkt", "map-area-label", [sites.anchor.lat, sites.anchor.lon])).addTo(siteLayer);
+      points.push([sites.anchor.lat, sites.anchor.lon]);
+    }
     if (here) {
       L.circleMarker(here, { radius: 6, color: colour.page, weight: 2, fillColor: cssVar("--text"), fillOpacity: 1, interactive: false })
         .bindTooltip(...named("Antenne", "map-area-label", null)).addTo(siteLayer);
@@ -225,7 +259,7 @@ async function areaMap(container, options) {
     siteBounds = points.length ? L.latLngBounds(points) : null;
   }
   drawSites(opts.sites);
-  const showSites = () => { if (siteBounds) map.fitBounds(siteBounds, { padding: [44, 28], maxZoom: 11 }); };
+  const showSites = () => { if (siteBounds) map.fitBounds(siteBounds, { padding: [30, 24], maxZoom: 9 }); };
 
   const showArea = () => { if (cellBounds) map.fitBounds(cellBounds, { padding: [48, 48], maxZoom: 13 }); };
   const showBoth = () => {
@@ -262,7 +296,8 @@ async function areaMap(container, options) {
   setTimeout(() => { if (!removed && container.isConnected) map.invalidateSize(); }, 150);
   return {
     map,
-    setSites(sites) { if (!removed) drawSites(sites); },
+    // fit: also move the view so that everything is in sight (after the picture changed in kind)
+    setSites(sites, fit) { if (!removed) { drawSites(sites); if (fit) showSites(); } },
     remove() { removed = true; clearTimeout(labelTimer); try { map.remove(); } catch (_e) { /* already gone */ } },
   };
 }

@@ -35,6 +35,7 @@ function fit(canvas, height, keep) {
     canvas.width = w; canvas.height = hgt;
     canvas.style.width = width + "px"; canvas.style.height = height + "px";
   }
+  canvas.hidden = false;
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
@@ -48,6 +49,7 @@ function makeCanvas(container, label) {
   canvas.className = "scope";
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", label);
+  canvas.hidden = true; // an undrawn canvas is an empty box of 150 pixels: shown with its first picture
   container.appendChild(canvas);
   return canvas;
 }

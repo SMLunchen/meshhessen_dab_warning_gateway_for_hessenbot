@@ -281,8 +281,12 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         return data
 
     @app.get("/api/ui/rf/signal")
-    async def rf_signal(request: Request):
-        """Live picture of the signal (spectrum, impulse response, constellation). Diagnostics."""
+    async def rf_signal(request: Request, anchor: str = ""):
+        """Live picture of the signal (spectrum, impulse response, constellation). Diagnostics.
+
+        ``anchor`` ("latitude, longitude"): where the viewer takes the strongest transmitter
+        to stand; the answer then says which towers the other paths can come from.
+        """
         need(request)
         if runtime.adapter is None:
             return {"available": False, "reason": "Kein Decoder angeschlossen (Betrieb ohne Empfänger)."}
@@ -297,7 +301,7 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             table, problems = transmitter_table()
             snapshot["site"] = transmitters.picture(
                 parse_location(str(settings.get("receiver.location"))), table, snapshot.get("tii"),
-                (snapshot.get("impulse") or {}).get("paths"),
+                (snapshot.get("impulse") or {}).get("paths"), parse_location(anchor[:60]),
             )
             snapshot["site"]["problems"] = problems
             snapshot["site"]["listed"] = len(table)

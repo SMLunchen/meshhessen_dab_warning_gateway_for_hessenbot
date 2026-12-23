@@ -9,6 +9,8 @@ script and committed under ``gateway/dabgw/geodata/``:
                  shown when no map tiles are available
   hessen.geojson default region of interest (Natural Earth 1:10m, public domain)
   places.tsv     place names with coordinates (GeoNames, CC BY 4.0)
+  towers.tsv     towers and masts in Germany (GeoNames, CC BY 4.0): candidates when the
+                 paths of the single frequency network are assigned to transmitters
 
 Inputs (download them into one directory, they are not part of the repository):
 
@@ -16,6 +18,7 @@ Inputs (download them into one directory, they are not part of the repository):
   ne_50m_admin_0_countries.geojson
   ne_10m_admin_1_states_provinces.geojson
   cities1000.zip, cities15000.zip          https://download.geonames.org/export/dump/
+  DE.zip                                   same place; optional, towers.tsv is skipped without it
 
 Usage:  python tools/build_geodata.py <input-dir> [output-dir]
 
@@ -237,6 +240,30 @@ def build_places(source: Path) -> list[tuple]:
     return sorted(seen.values(), key=lambda p: (-p[5], p[0], p[1], p[2]))
 
 
+# Names that mark a tower as one that carries transmitters. The others (office towers,
+# look-outs) stay in the list - some of them do - but are offered after these.
+BROADCAST_NAME = re.compile(r"Fernmelde|Fernseh|Sendeturm|Sendemast|Sender|Funkturm|Sendeanlage|Rundfunk|Funkmast", re.I)
+
+
+def build_towers(source: Path) -> list[tuple] | None:
+    """Towers and masts of Germany from the GeoNames country file (feature S.TOWR)."""
+    archive_path = source / "DE.zip"
+    if not archive_path.is_file():
+        return None
+    towers = []
+    with zipfile.ZipFile(archive_path) as archive, archive.open("DE.txt") as handle:
+        for line in io.TextIOWrapper(handle, encoding="utf-8"):
+            row = line.rstrip("\n").split("\t")
+            if row[6] != "S" or row[7] != "TOWR":
+                continue
+            name = row[1].strip()
+            if not name:
+                continue
+            kind = "sender" if BROADCAST_NAME.search(name) else "turm"
+            towers.append((name, round(float(row[4]), 5), round(float(row[5]), 5), row[16] or row[15] or "", kind))
+    return sorted(set(towers), key=lambda t: (t[0], t[1], t[2]))
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
@@ -253,6 +280,12 @@ def main() -> None:
     lines = ["name\tlat\tlon\tcountry\tstate\tpopulation"]
     lines += ["\t".join(str(v) for v in place) for place in places]
     (target / "places.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+    towers = build_towers(source)
+    if towers is not None:
+        lines = ["name\tlat\tlon\televation_m\tkind"] + ["\t".join(str(v) for v in tower) for tower in towers]
+        (target / "towers.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        print(f"towers: {len(towers)} ({sum(1 for t in towers if t[4] == 'sender')} named as transmitter sites)")
 
     points = sum(len(r) for c in basemap["countries"] for r in c["rings"])
     state_points = sum(len(r) for s in basemap["states"] for r in s["rings"])

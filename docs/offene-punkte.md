@@ -153,7 +153,12 @@ Offen aus diesem Lauf:
     Nullsymbol liegt, wie die Auswertung annimmt, ist am Signal zu bestätigen (für den
     anderen Fall gibt es einen Rückfall). Die Zuordnung der Empfangswege über die Laufzeit
     ist geprüft, hängt aber an einer Senderliste, die der Betreiber pflegt: Eine offene,
-    amtliche Liste mit TII-Kennungen und Koordinaten wurde nicht gefunden.
+    amtliche Liste mit TII-Kennungen und Koordinaten wurde nicht gefunden. Ersatzweise
+    bietet die Karte Türme als Kandidaten an (GeoNames, rund 970 in Deutschland), sobald
+    der stärkste Sender gewählt ist. Aus den Laufzeiten allein lässt er sich nicht
+    bestimmen: In einer Simulation mit diesen Türmen erklärten typischerweise 7 bis 26
+    Standorte alle Wege gleich gut, mit Bergen als Kandidaten über 3000. Welche Türme den
+    Kanal wirklich tragen, weiß die Liste nicht.
 
 ## Empfohlene Reihenfolge
 
