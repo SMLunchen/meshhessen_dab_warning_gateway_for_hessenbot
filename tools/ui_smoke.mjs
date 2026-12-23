@@ -144,6 +144,7 @@ await evaluate(`(() => { const real = window.fetch; let pictures = 0; window.fet
     return json({ bins: 512, db_min: -40, db_max: 10, step_s: 5, rows: Array.from({ length: 30 }, (_, i) => [Date.now() / 1000 - 5 * (30 - i), row()]) });
   }
   if (!String(url).includes('/api/ui/rf/signal')) return real(url, opts);
+  window.__signalUrl = String(url);
   const noise = () => -Math.log(1 - Math.random());
   const db = Array.from({ length: 512 }, (_, i) => { const khz = (i + 0.5) / 512 * 2048 - 1024;
     return Math.round(100 * Math.log10((Math.abs(khz) <= 768 ? 1 : 0.01) * (noise() + noise() + noise() + noise()) / 4)) / 10; });
@@ -159,8 +160,11 @@ await evaluate(`(() => { const real = window.fetch; let pictures = 0; window.fet
       lit_db: 2, codes: [{ main: 12, sub: 3, db: 6.5 }], shared: [], pictures: 60, wanted: 60 },
     site: { location: { lat: 50, lon: 9 }, listed: 2, problems: [], unlisted: [], basis: 'tii',
       // Without a named strongest transmitter the page asks for one; with one it draws the rings.
-      ...(String(url).includes('anchor=')
-        ? { anchor: { name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, kind: 'sender', distance_km: 18.1, by: 'viewer' },
+      // window.__measured: the gateway has recognised the transmitter by its identifier, and
+      // then answers with that one whatever the viewer names - as the real one does.
+      ...(window.__measured || String(url).includes('anchor=')
+        ? { anchor: window.__measured ? { name: 'Testsender West', lat: 50.03, lon: 8.72, kind: 'liste', distance_km: 20, by: 'tii' }
+              : { name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, kind: 'sender', distance_km: 18.1, by: 'viewer' },
             rings: [{ delay_km: -5.9, radius_km: 12.2, candidates: [] }, { delay_km: 0, radius_km: 18.1, candidates: [{ name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, kind: 'sender', miss_km: 0 }] },
               { delay_km: 14.6, radius_km: 32.7, candidates: [{ name: 'Fernmeldeturm Musterhöhe', lat: 49.75, lon: 9.2, kind: 'sender', miss_km: 0.2 }] }] }
         : { explanations: 12, nearby: [{ name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, distance_km: 18.1, kind: 'sender' }] }),
@@ -204,6 +208,24 @@ report.anchor.chosen = await anchorState();
 await clickAt("#anchor-clear", 0.5, 0.5);
 await sleep(2000);
 report.anchor.cleared = await anchorState();
+// A click into the map answers the question where the strongest transmitter stands - once.
+// With the choice made, a stray click moves nothing any more.
+const stored = () => evaluate(`window.localStorage.getItem('dabgw.anchor')`);
+await clickAt("#view .sites .leaflet-container", 0.12, 0.5);
+await sleep(2500);
+report.anchor.byClick = { ...(await anchorState()), picked: await stored() };
+await clickAt("#view .sites .leaflet-container", 0.3, 0.88);
+await sleep(1500);
+report.anchor.byClick.after = await stored();
+// Recognised by its identifier: that is measured. The choice the browser remembers is
+// dropped and no longer sent, there is nothing to take back, and a click moves nothing.
+await evaluate(`window.__measured = true`);
+await sleep(3000);
+await clickAt("#view .sites .leaflet-container", 0.12, 0.5);
+await sleep(2500);
+report.anchor.measured = { ...(await anchorState()), stored: await stored(), url: await evaluate(`window.__signalUrl`),
+  clear: await evaluate(`!!document.getElementById('anchor-clear')`), cursor: await evaluate(`getComputedStyle(document.querySelector('#view .sites .map')).cursor`) };
+await evaluate(`window.__measured = false`);
 // The waterfall has a past and two spans of time: switch to the longer one with a real click.
 await clickAt("#view .signal .segmented .seg:last-child", 0.5, 0.5);
 await sleep(600);
@@ -371,6 +393,11 @@ const an = report.anchor;
 if (!an.before.ask || an.before.rings !== 0) failures.push(`strongest transmitter: not asked for (${JSON.stringify(an.before)})`);
 if (an.chosen.ask || !an.chosen.named.includes("Sendemast Beispielberg") || an.chosen.rings !== 2 || !an.chosen.candidates) failures.push(`strongest transmitter: choice not shown (${JSON.stringify(an.chosen)})`);
 if (!an.cleared.ask || an.cleared.rings !== 0) failures.push(`strongest transmitter: choice not taken back (${JSON.stringify(an.cleared)})`);
+if (!an.byClick.picked || an.byClick.ask || an.byClick.rings !== 2) failures.push(`strongest transmitter: a click into the map does not choose (${JSON.stringify(an.byClick)})`);
+if (an.byClick.after !== an.byClick.picked) failures.push(`strongest transmitter: a second click into the map moved the choice (${an.byClick.picked} -> ${an.byClick.after})`);
+const me = an.measured;
+if (me.stored !== null || me.url.includes("anchor=") || me.clear || !me.named.includes("Testsender West") || !me.named.includes("an seiner Kennung erkannt") || me.cursor === "crosshair")
+  failures.push(`recognised transmitter: the viewer's point still counts (${JSON.stringify(me)})`);
 if (sig.spans.length !== 2 || !sig.fall.includes("5 s") || !sig.fallLong.includes("30 s")) failures.push(`waterfall: spans ${JSON.stringify(sig.spans)}, "${sig.fall}" -> "${sig.fallLong}"`);
 if (sig.paths !== 3 || !sig.facts.includes("dB") || !sig.state.includes("Stand")) failures.push(`live signal: figures missing (${sig.paths} paths, "${sig.facts.slice(0, 40)}", "${sig.state}")`);
 if (!sig.tooltip.includes("dB") || !sig.tooltip.includes("kHz")) failures.push(`live signal: no value under the pointer ("${sig.tooltip}")`);

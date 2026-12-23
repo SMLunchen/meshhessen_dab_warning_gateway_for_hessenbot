@@ -225,14 +225,19 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
   Die Impulsantwort kennt nur Unterschiede in der Entfernung; jeder Weg liegt deshalb auf
   einem Ring um die Antenne, dessen Radius bis auf einen gemeinsamen Betrag feststeht – die
   Entfernung des stärksten Senders. Ist dieser an seiner Kennung erkannt, zeichnet die Karte
-  die Ringe von selbst. Sonst wählt man ihn unter der Karte (aus den Sendern und Türmen der
-  Umgebung oder per Klick in die Karte); dann zeichnet die Karte die Ringe und markiert die
-  Türme, die darauf stehen, und die Tabelle der Wege nennt sie als Kandidaten. Die Türme
-  stammen aus einer mitgelieferten Liste (rund 970 Türme und Masten in Deutschland,
-  GeoNames). Das sind Kandidaten, keine Feststellung: Nicht jeder Turm trägt den Kanal, nicht jeder Sender
-  steht in der Liste, und eine Verzögerung im Netz verschiebt den Ring. Den stärksten Sender
-  aus den Ringen selbst zu bestimmen, geht nicht – meist erklären zehn bis zwanzig Standorte
-  alle Wege gleich gut; die Oberfläche nennt diese Zahl. Die Wahl merkt sich nur der Browser.
+  die Ringe von selbst, und sie bleiben an ihm hängen: Das ist gemessen, ein Klick in die
+  Karte ändert daran nichts, und eine frühere eigene Wahl verwirft die Oberfläche. Nur
+  solange keine Kennung erkannt ist, wählt man den stärksten Sender unter der Karte (aus den
+  Sendern und Türmen der Umgebung oder per Klick in die Karte); dann zeichnet die Karte die
+  Ringe und markiert die Türme, die darauf stehen, und die Tabelle der Wege nennt sie als
+  Kandidaten. Ist gewählt, verschiebt ein weiterer Klick in die Karte nichts mehr – nur ein
+  Klick auf einen der markierten Türme nimmt diesen stattdessen, „aufheben“ nimmt die Wahl
+  zurück. Die Türme stammen aus einer mitgelieferten Liste (rund 970 Türme und Masten in
+  Deutschland, GeoNames). Das sind Kandidaten, keine Feststellung: Nicht jeder Turm trägt
+  den Kanal, nicht jeder Sender steht in der Liste, und eine Verzögerung im Netz verschiebt
+  den Ring. Den stärksten Sender aus den Ringen selbst zu bestimmen, geht nicht – meist
+  erklären zehn bis zwanzig Standorte alle Wege gleich gut; die Oberfläche nennt diese Zahl.
+  Die Wahl merkt sich nur der Browser.
 - **Karte und Ortsangaben:** Warngebiete werden im Klartext angezeigt („Raum Kassel
   (Hessen)“); die Übersetzung der Standortcodes läuft offline aus einer mitgelieferten
   Ortsliste. Den Kartenhintergrund holt das **Gateway** vom Kachel-Server

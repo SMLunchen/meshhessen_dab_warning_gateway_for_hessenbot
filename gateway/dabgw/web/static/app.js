@@ -492,6 +492,11 @@ function liveSignal(view) {
   // browser only: it is an assumption of the person looking, not a property of the gateway.
   let anchor = "";
   try { anchor = window.localStorage.getItem("dabgw.anchor") || ""; } catch (_e) { /* storage switched off */ }
+  // What a click into the map does just now. "any": the page asks where the strongest
+  // transmitter stands, every point is an answer. "towers": the viewer has named it; only a
+  // tower on a ring replaces the choice, a stray click moves nothing. "none": the gateway has
+  // recognised the transmitter by its identifier, and a measurement is not clicked away.
+  let picking = "any";
   function setAnchor(value) {
     anchor = value;
     lastAnchor = null;  // the viewer has decided: nothing of the previous picture is held on to
@@ -528,17 +533,41 @@ function liveSignal(view) {
   // What the gateway said about a path last time is kept until it says something else, so
   // that rings and names do not blink when a path is missing from a single picture.
   const ringOf = new Map(), senderOf = new Map();
+  // A name the gateway gives a path only now and then is not shown now and then: a weak
+  // path moves by a sample from one picture to the next, and with it over the line between
+  // "this transmitter" and "possibly this one". A change has to hold for four pictures.
+  const senderWait = new Map();
+  let anchorSeen = "";
   const keyOf = (p) => { const s0 = steady.find((o) => Math.abs(o.delay_km - p.delay_km) <= 0.3); return s0 ? String(s0.delay_km) : null; };
   let lastAnchor = null, lastAnchorAt = 0;
   function remember(site, rawPaths) {
     // A transmitter named by its identifier can miss the threshold in one evaluation and be
     // back in the next. The picture built on it stays for a quarter of a minute.
     if (site.anchor) { lastAnchor = site.anchor; lastAnchorAt = Date.now(); }
+    // Recognised by its identifier: what the viewer once guessed is over, also in the memory
+    // of this browser - it must not come back when the identifier is missing for a moment.
+    if (site.anchor && site.anchor.by === "tii" && anchor) {
+      anchor = "";
+      try { window.localStorage.removeItem("dabgw.anchor"); } catch (_e) { /* nothing was kept */ }
+    }
     else if (lastAnchor && lastAnchor.by === "tii" && site.location && Date.now() - lastAnchorAt < 15000) { site.anchor = lastAnchor; site.rings = site.rings || []; site.kept = true; }
     (site.rings || []).forEach((ring) => { const key = keyOf(ring); if (key !== null) ringOf.set(key, ring); });
     // While the starting point is merely kept, the gateway has said nothing new about names.
-    if (!site.kept) rawPaths.forEach((p, index) => { const key = keyOf(p); if (key !== null) { if (site.paths && site.paths[index]) senderOf.set(key, site.paths[index]); else senderOf.delete(key); } });
-    for (const map of [ringOf, senderOf]) for (const key of [...map.keys()]) if (!steady.some((o) => String(o.delay_km) === key)) map.delete(key);
+    // Another starting point makes every name another one: nothing of the old ones is held.
+    const anchorNow = site.anchor ? `${site.anchor.lat},${site.anchor.lon}` : "";
+    if (anchorNow !== anchorSeen) { anchorSeen = anchorNow; senderOf.clear(); senderWait.clear(); }
+    const told = (match) => (match ? `${match.name}|${match.sure}` : "");
+    if (!site.kept) rawPaths.forEach((p, index) => {
+      const key = keyOf(p);
+      if (key === null) return;
+      const said = (site.paths && site.paths[index]) || null, shown = senderOf.get(key) || null;
+      if (told(said) === told(shown)) { senderWait.delete(key); if (said) senderOf.set(key, said); return; } // the same name, a fresh distance
+      const wait = senderWait.get(key);
+      const times = wait && wait.told === told(said) ? wait.times + 1 : 1;
+      if (!shown || times >= 4) { senderWait.delete(key); if (said) senderOf.set(key, said); else senderOf.delete(key); }
+      else senderWait.set(key, { told: told(said), times });
+    });
+    for (const map of [ringOf, senderOf, senderWait]) for (const key of [...map.keys()]) if (!steady.some((o) => String(o.delay_km) === key)) map.delete(key);
     if (!site.rings) ringOf.clear();
   }
 
@@ -630,20 +659,27 @@ function liveSignal(view) {
         else if (!siteMapPending) {
           siteMapPending = true;
           setChildren(siteMapBox, problems);
-          areaMap(siteMapBox, { sites, onPick: (lat, lon) => setAnchor(`${lat.toFixed(5)},${lon.toFixed(5)}`) }).then((handle) => {
+          areaMap(siteMapBox, { sites, onPick: (lat, lon, onTower) => { if (picking === "any" || (picking === "towers" && onTower)) setAnchor(`${lat.toFixed(5)},${lon.toFixed(5)}`); } }).then((handle) => {
             siteMap = handle; siteMapPending = false; siteKey = "";
+            if (handle) handle.setPicking(picking === "any");
             if (handle) state.cleanup.push(() => handle.remove());
           });
         }
       }
-      // Which transmitter is the strongest one? Named by the viewer; everything else follows.
+      // Which transmitter is the strongest one? Recognised by its identifier, or failing that
+      // named by the viewer; everything else follows from it.
+      const measured = !!site.anchor && site.anchor.by === "tii";
+      picking = !site.anchor ? "any" : measured ? "none" : "towers";
+      if (siteMap) siteMap.setPicking(picking === "any");
       if (site.anchor) {
         setChildren(siteNote, h("div", { class: "anchor" },
           h("span", {}, "Stärkster Sender: ", h("b", { text: site.anchor.name || "gewählter Punkt" }), ` in ${fmtNumber(site.anchor.distance_km, 1)} km.`),
-          anchor ? h("button", { type: "button", class: "link", id: "anchor-clear", text: "aufheben", onclick: () => setAnchor("") }) : h("span", { class: "muted", text: "(an seiner Kennung erkannt)" })),
+          measured ? h("span", { class: "muted", text: "(an seiner Kennung erkannt)" }) : h("button", { type: "button", class: "link", id: "anchor-clear", text: "aufheben", onclick: () => setAnchor("") })),
           Object.keys(maybeOf).length >= 2 ? h("p", { class: "facts", text: "Mehrere Wege liegen ein bis zwei Kilometer neben einem Sender der Liste. Das spricht für einen Standort der Antenne, der nicht genau stimmt: Ein Kilometer daneben verschiebt die Ringe um bis zu einen Kilometer. Unter Einstellungen auf fünf Nachkommastellen eintragen." }) : null,
           h("p", { class: "facts", text: "Die Ringe zeigen, wo die übrigen Wege herkommen können: Jeder Weg liegt um seinen Laufzeitunterschied weiter oder näher als der stärkste. "
-            + "Offene Punkte sind Türme, die auf einem Ring stehen (Liste: GeoNames) – Kandidaten, keine Feststellung. Ein Klick auf einen Punkt oder in die Karte wählt einen anderen Bezug." }));
+            + "Offene Punkte sind Türme, die auf einem Ring stehen (Liste: GeoNames) – Kandidaten, keine Feststellung. "
+            + (measured ? "Die Ringe hängen am erkannten Sender: Das ist gemessen, ein Klick in die Karte ändert daran nichts."
+              : "Der Bezug ist gewählt, nicht gemessen: Ein Klick auf einen offenen Punkt nimmt diesen Turm stattdessen, „aufheben“ nimmt die Wahl zurück. Sobald das Gateway einen Sender an seiner Kennung erkennt, gilt der.") }));
       } else {
         const nearby = site.nearby || [];
         setChildren(siteNote, h("div", { class: "anchor" },

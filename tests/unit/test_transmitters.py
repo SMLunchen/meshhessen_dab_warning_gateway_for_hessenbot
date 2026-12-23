@@ -138,6 +138,24 @@ def test_without_a_starting_point_little_is_claimed():
     assert named["basis"] == "anchor" and named["anchor"]["by"] == "viewer" and named["paths"][0]["name"] == "Nord"
 
 
+def test_a_transmitter_that_identifies_itself_is_not_clicked_away():
+    paths = [{"delay_km": -6.0, "db": -6.0}, {"delay_km": 0.0, "db": 0.0}, {"delay_km": 9.2, "db": -5.0}]
+    tii = {"codes": [{"main": 12, "sub": 3, "db": 6.0}], "shared": []}
+    measured = tx.picture(HERE, table(), tii, paths)
+    # The viewer points somewhere else - a click into the map, or a choice a browser still
+    # remembers from before. What is measured stays: same starting point, same rings, same names.
+    elsewhere = tx.picture(HERE, table(), tii, paths, away(140, 47.0))
+    assert elsewhere["anchor"] == measured["anchor"] and elsewhere["anchor"]["by"] == "tii" and elsewhere["basis"] == "tii"
+    assert [ring["radius_km"] for ring in elsewhere["rings"]] == [ring["radius_km"] for ring in measured["rings"]]
+    assert elsewhere["paths"] == measured["paths"]
+    # Only without an identifier the viewer's point is what the rings hang on.
+    guessed = tx.picture(HERE, table(), None, paths, away(140, 47.0))
+    assert guessed["anchor"]["by"] == "viewer" and abs(guessed["anchor"]["distance_km"] - 47.0) < 0.2
+    # An identifier that is received but not in the list fixes nothing: there is no place to it.
+    unlisted = tx.picture(HERE, table(), {"codes": [{"main": 7, "sub": 2, "db": 6.0}], "shared": []}, paths, away(140, 47.0))
+    assert unlisted["anchor"]["by"] == "viewer"
+
+
 def test_the_list_for_5c_ships_with_the_gateway():
     path = tx.bundled("5C")
     found, problems = tx.load(path)

@@ -42,7 +42,8 @@ function boundsOf(rings) {
 }
 
 /* options: geometry (GeoJSON of the cells), label (plain-language name of that area, shown
- * next to the dot that marks a small area), point ({lat, lon}), tall (bool), onPick(lat, lon),
+ * next to the dot that marks a small area), point ({lat, lon}), tall (bool), onPick(lat, lon,
+ * onTower: true for a click on one of the towers of sites.candidates),
  * view ({center, zoom}: keep this view instead of zooming to the cells),
  * sites ({receiver: {lat, lon}, transmitters: [{name, lat, lon, heard}], rings: [{radius_km,
  * label}], candidates: [{name, lat, lon}], anchor: {lat, lon, name}}: the antenna, the
@@ -245,7 +246,7 @@ async function areaMap(container, options) {
       span.textContent = c.name;
       const dot = L.circleMarker([c.lat, c.lon], { radius: 5, color: colour.cell, weight: 2, fillColor: colour.page, fillOpacity: 1 })
         .bindTooltip(span, { direction: "top", offset: [0, -6] }).addTo(siteLayer);
-      if (opts.onPick) dot.on("click", (event) => { L.DomEvent.stop(event); opts.onPick(c.lat, c.lon); });
+      if (opts.onPick) dot.on("click", (event) => { L.DomEvent.stop(event); opts.onPick(c.lat, c.lon, true); });
     }
     if (sites.anchor) {
       L.circleMarker([sites.anchor.lat, sites.anchor.lon], { radius: 9, color: colour.cell, weight: 3, fillColor: colour.page, fillOpacity: 1, interactive: false })
@@ -298,6 +299,8 @@ async function areaMap(container, options) {
     map,
     // fit: also move the view so that everything is in sight (after the picture changed in kind)
     setSites(sites, fit) { if (!removed) { drawSites(sites); if (fit) showSites(); } },
+    // Whether a click into the map chooses a point just now: the pointer says so.
+    setPicking(on) { box.classList.toggle("pick", !!on); },
     remove() { removed = true; clearTimeout(labelTimer); try { map.remove(); } catch (_e) { /* already gone */ } },
   };
 }

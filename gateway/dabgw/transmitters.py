@@ -317,13 +317,16 @@ def picture(
         "basis": None,
     }
     if location is not None and paths:
-        # One transmitter to start from fixes everything else: the one the viewer named, or
-        # failing that the strongest listed one that identifies itself.
+        # One transmitter to start from fixes everything else. The strongest listed one that
+        # identifies itself comes first: that is measured. What the viewer named is a guess
+        # and counts only as long as nothing is measured - otherwise a click into the map, or
+        # a choice a browser still remembers, would move every ring away from the transmitter
+        # the gateway has recognised.
         pool = _pool(location, rows)
-        named_by_viewer = anchor is not None
-        if anchor is None:
-            strongest = max((r for r in rows if r["received"] == "identified"), key=lambda r: r["tii_db"], default=None)
-            anchor = (strongest["lat"], strongest["lon"]) if strongest else None
+        strongest = max((r for r in rows if r["received"] == "identified"), key=lambda r: r["tii_db"], default=None)
+        if strongest is not None:
+            anchor = (strongest["lat"], strongest["lon"])
+        named_by_viewer = strongest is None and anchor is not None
         if anchor is not None:
             result["anchor"], result["rings"] = rings(location, anchor, paths, pool)
             result["anchor"]["by"] = "viewer" if named_by_viewer else "tii"

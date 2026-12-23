@@ -285,7 +285,9 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         """Live picture of the signal (spectrum, impulse response, constellation). Diagnostics.
 
         ``anchor`` ("latitude, longitude"): where the viewer takes the strongest transmitter
-        to stand; the answer then says which towers the other paths can come from.
+        to stand; the answer then says which towers the other paths can come from. It counts
+        only while no listed transmitter identifies itself (``site.anchor.by`` says which of
+        the two the answer rests on: "tii" or "viewer").
         """
         need(request)
         if runtime.adapter is None:
