@@ -4,7 +4,7 @@
 (function () {
 "use strict";
 
-const { lineChart, lockStrip, fmtNumber, hideTooltip } = window.DabCharts;
+const { lineChart, lockStrip, fmtNumber, hideTooltip, sparkline } = window.DabCharts;
 const { areaMap } = window.DabMap;
 const root = document.getElementById("view");
 const state = { ns: "live", session: null, tz: "Europe/Berlin", cleanup: [] };
@@ -89,40 +89,70 @@ function ageText(iso) {
 function duration(seconds) {
   if (seconds === null || seconds === undefined) return "nicht verfügbar";
   const d = Math.floor(seconds / 86400), hrs = Math.floor((seconds % 86400) / 3600), m = Math.floor((seconds % 3600) / 60);
-  return d ? `${d} d ${hrs} h` : hrs ? `${hrs} h ${m} min` : `${m} min ${seconds % 60} s`;
+  return d ? `${d} d ${hrs} h` : hrs ? `${hrs} h ${m} min` : m ? `${m} min ${seconds % 60} s` : `${seconds} s`;
 }
 
+const NA = "nicht verfügbar";
 const na = (value, unit, digits) =>
-  value === null || value === undefined ? "nicht verfügbar" : `${fmtNumber(value, digits === undefined ? 1 : digits)}${unit ? " " + unit : ""}`;
+  value === null || value === undefined ? NA : `${fmtNumber(value, digits === undefined ? 1 : digits)}${unit ? " " + unit : ""}`;
+// Two values of one measure in one figure ("13,5 / 16 dB"); both missing is said once.
+const naPair = (a, b, unit, digits) => (a === null || a === undefined) && (b === null || b === undefined) ? NA : `${na(a, "", digits)} / ${na(b, unit, digits)}`;
 
+// State: a shape and a word, colour comes third. "chip" is the same inside a table cell.
 function stateBadge(kind, text) { return h("span", { class: `state ${kind}`, text }); }
+function chip(kind, text, title) { return h("span", { class: `state chip ${kind}`, text, title }); }
 
 function tile(label, value, sub, small) {
   return h("div", { class: "tile" },
     h("div", { class: "label", text: label }),
-    h("div", { class: "value" + (small ? " small" : "") }, value),
+    h("div", { class: "value" + (small ? " small" : "") + (value === NA ? " na" : "") }, value),
+    sub ? h("div", { class: "sub" }, sub) : null);
+}
+
+// A figure that stays on the page and is updated in place, with room for its trend line.
+function metricTile(label) {
+  const value = h("div", { class: "value" }), sub = h("div", { class: "sub" }), spark = h("div", { class: "spark" });
+  return {
+    node: h("div", { class: "tile metric" }, h("div", { class: "label", text: label }), value, sub, spark), spark,
+    set(text, subText) { value.textContent = text; value.classList.toggle("na", text === NA); sub.textContent = subText || ""; },
+  };
+}
+
+// A group of states: the heading stays, the rows are replaced on every refresh.
+function panel(title, link) {
+  const body = h("div");
+  return { node: h("section", { class: "card panel" }, h("header", {}, h("h2", { text: title }), link), body), body };
+}
+function statusRow(label, value, sub) {
+  return h("div", { class: "srow" }, h("div", { class: "label", text: label }), h("div", { class: "value" }, value),
     sub ? h("div", { class: "sub" }, sub) : null);
 }
 
 function kv(pairs) {
   const dl = h("dl", { class: "kv" });
-  for (const [key, value] of pairs) add(dl, h("dt", { text: key }), h("dd", {}, value === null || value === undefined || value === "" ? "nicht verfügbar" : value));
+  for (const [key, value] of pairs) add(dl, h("dt", { text: key }), h("dd", {}, value === null || value === undefined || value === "" ? NA : value));
   return dl;
 }
 
-function table(columns, rows, onRow) {
+function table(allColumns, rows, onRow) {
+  // A column marked optional is left out while no row has anything to show in it.
+  const cell = (c, row) => (c.render ? c.render(row) : row[c.key]);
+  const blank = (content) => content === null || content === undefined || content === "";
+  const columns = allColumns.filter((c) => !c.optional || rows.some((row) => !blank(cell(c, row))));
   const thead = h("tr", {}, columns.map((c) => h("th", { class: c.num ? "num" : null, text: c.title })));
   const body = h("tbody");
   for (const row of rows) {
     const tr = h("tr", onRow ? { class: "clickable", tabindex: "0", onclick: () => onRow(row), onkeydown: (e) => { if (e.key === "Enter") onRow(row); } } : {});
     for (const c of columns) {
-      const content = c.render ? c.render(row) : row[c.key];
-      tr.appendChild(h("td", { class: c.num ? "num" : null }, content === null || content === undefined ? "" : content));
+      const content = cell(c, row);
+      // The column title travels with the cell: on a narrow screen every row is shown as a
+      // list of "title: value" and cells without content are left out.
+      tr.appendChild(h("td", { class: c.num ? "num" : null, "data-label": c.title || null }, blank(content) ? null : content));
     }
     body.appendChild(tr);
   }
   if (!rows.length) body.appendChild(h("tr", {}, h("td", { colspan: String(columns.length), class: "empty", text: "Keine Einträge" })));
-  return h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, thead), body));
+  return h("div", { class: "table-wrap" }, h("table", { class: "stack" }, h("thead", {}, thead), body));
 }
 
 function jsonBlock(obj) { return h("pre", { text: JSON.stringify(obj, null, 2) }); }
@@ -177,6 +207,65 @@ const FLAG_LABEL = { function_test: "ASA-Funktionstest", end_not_observed: "Ende
 const FUNCTION_TEST_TEXT = "Bundesweiter ASA-Funktionstest auf „DR Deutschland“ (5C): alle fünf Minuten ein Testalarm von 30 Sekunden für den veröffentlichten Test-Standort 1253-3513-3668 (Eiffelturm, Paris), nur mit Ansage. Keine Warnung für ein Gebiet in Deutschland.";
 const AREA_STATUS_LABEL = { known: "vollständig empfangen", partial: "unvollständig empfangen", unknown: "nicht empfangen" };
 const STATE_LABEL = { active: "aktiv", pre_trigger: "Pre-trigger", ended: "Aussendung beendet", lapsed: "Ende nicht beobachtet", discarded: "verworfen" };
+const STATE_KIND = { active: "serious", pre_trigger: "warn", ended: "idle", lapsed: "unknown", discarded: "idle" };
+const OUTBOX_STATE = { pending: ["unknown", "ausstehend"], delivered: ["good", "übergeben"], dead_letter: ["bad", "abgelehnt"], conflict: ["warn", "Konflikt"], set_aside: ["idle", "abgelegt"] };
+const WORKER_STATE = { ok: "in Ordnung", idle: "bereit, noch keine Übergabe", disabled: "deaktiviert", misconfigured: "nicht konfiguriert", unreachable: "Bot nicht erreichbar", auth_error: "Zugang abgelehnt", rejecting: "Bot lehnt Ereignisse ab" };
+const RECEIVER_STATE = { receiving: "empfängt", degraded: "empfängt mit Fehlern", starting: "startet", no_signal: "kein Signal", error: "Decoder-Fehler", maintenance: "Wartung (Umstimmen oder Neustart)" };
+const WATCHDOG_STATE = { ok: "in Ordnung", backend_unreachable: "Decoder nicht erreichbar", decoder_stalled: "Decoder liefert nichts mehr", no_signal: "kein Signal", gave_up_restarting: "Neustarts aufgegeben" };
+const JOB_STATE = { pending: "wartet", running: "läuft", done: "fertig", failed: "fehlgeschlagen", skipped: "übersprungen", superseded: "überholt" };
+const TIME_QUALITY = { synced: "synchronisiert", broadcast_validated: "durch DAB-Zeit bestätigt", uncertain: "unsicher" };
+const AUX_MODE = { disabled: "aus", enabled_shadow: "Schattenbetrieb", enabled: "aktiv" };
+const outboxState = (value) => { const [kind, text] = OUTBOX_STATE[value] || ["idle", value]; return chip(kind, text); };
+// State of one alert message. The phase is added while it says more than the state does.
+function alertState(a) {
+  const phase = !["ended", "pre_trigger"].includes(a.state) && a.phase && a.phase !== "unknown" ? ` · ${PHASE_LABEL[a.phase] || a.phase}` : "";
+  return chip(STATE_KIND[a.state] || "idle", (STATE_LABEL[a.state] || a.state) + phase);
+}
+// What the receiver is doing right now, in one sentence: for the overview and for the
+// indicator in the page header.
+function healthOf(s) {
+  const r = s.receiver, open = r.open_alerts || [];
+  const critical = s.alarms.find((a) => a.level === "critical");
+  if (r.asa_state === "active" && open.length && open.every((a) => a.function_test)) {
+    return { kind: "info", title: "ASA-Funktionstest läuft – Testalarm, kein echter Alarm", short: "Funktionstest läuft" };
+  }
+  if (r.asa_state === "active") return { kind: "serious", title: "ASA-Signalisierung aktiv", short: "Alarm signalisiert" };
+  if (critical) return { kind: "bad", title: critical.text, short: r.rf_locked ? "Störung" : "kein Empfang", alarm: critical };
+  if (r.receiver_state === "starting") return { kind: "unknown", title: "Empfänger startet", short: "startet" };
+  if (r.rf_locked && r.asa_state === "not_detected") return { kind: "warn", title: "Empfang vorhanden, aber kein FIG 0/15 im Ensemble", short: "kein ASA im Ensemble" };
+  if (r.rf_locked) return { kind: "good", title: "Empfang in Ordnung – kein Alarm signalisiert", short: "Empfang in Ordnung" };
+  return { kind: "bad", title: "Kein gültiger DAB-Empfang", short: "kein Empfang" };
+}
+function setHealth(health) {
+  const pill = document.getElementById("health");
+  pill.hidden = !health;
+  if (!health) return;
+  pill.className = `health state ${health.kind}`;
+  pill.textContent = health.short;
+  pill.title = health.title;
+}
+let healthTimer = null;
+async function pollHealth() {
+  try { setHealth(healthOf(await api("/api/ui/status"))); }
+  catch (_e) { if (healthTimer) setHealth({ kind: "bad", short: "Gateway antwortet nicht", title: "Die Statusabfrage ist fehlgeschlagen." }); }
+}
+function watchHealth(on) {
+  if (healthTimer) clearInterval(healthTimer);
+  healthTimer = on ? setInterval(pollHealth, 15000) : null;
+  if (!on) setHealth(null);
+}
+// Error ratio and block rate per point, derived from the counted blocks.
+function deriveRf(data) {
+  const points = data.points;
+  const step = points.length > 1 ? Math.max(1, (points[points.length - 1].ts - points[0].ts) / (points.length - 1)) : 1;
+  for (const p of points) {
+    const total = (p.fib_ok || 0) + (p.fib_crc_failed || 0);
+    p.crc_pct = p.fib_ok === null || p.fib_ok === undefined || total === 0 ? null : (100 * (p.fib_crc_failed || 0)) / total;
+    const seconds = p.samples ? p.samples : data.source === "rf_rollup" ? 60 : step;
+    p.fib_rate = p.fib_ok === null || p.fib_ok === undefined ? null : p.fib_ok / seconds;
+  }
+  return data;
+}
 const STAGES = ["Level 1 Start", "Level 1 Update", "Level 1 Repeat", "Level 1 Critical", "Level 2 Start", "Level 2 Update", "Level 2 Repeat", "Test"];
 
 // ---------------------------------------------------------------- login
@@ -184,6 +273,7 @@ const STAGES = ["Level 1 Start", "Level 1 Update", "Level 1 Repeat", "Level 1 Cr
 function showLogin() {
   const view = clearView();
   document.getElementById("nav").hidden = true;
+  watchHealth(false);
   const roles = (state.session && state.session.roles_available) || {};
   const password = h("input", { type: "password", autocomplete: "current-password", "aria-label": "Passwort" });
   const role = h("select", { "aria-label": "Rolle" },
@@ -200,7 +290,8 @@ function showLogin() {
       await api("/api/ui/login", { method: "POST", body: { role: role.value, password: password.value } });
       await boot();
     } catch (error) { message.textContent = error.message; message.className = "note bad"; }
-  } }, h("h1", { text: "Anmeldung" }), role, password, h("button", { class: "primary", type: "submit", text: "Anmelden" }), message);
+  } }, h("h1", { text: "Anmeldung" }), h("label", {}, "Rolle", role), h("label", {}, "Passwort", password),
+    h("button", { class: "primary", type: "submit", text: "Anmelden" }), message);
   view.appendChild(form);
   password.focus();
 }
@@ -208,101 +299,157 @@ function showLogin() {
 // ---------------------------------------------------------------- dashboard
 
 async function pageDashboard(view) {
+  const hero = h("div", { class: "hero" });
   const alarms = h("ul", { class: "alarms" });
-  const tiles = h("div", { class: "grid" });
-  const rf = h("div", { class: "grid" });
+  const reception = panel("Empfang", h("a", { href: "#/rf", text: "RF-Analyse" }));
+  const alerting = panel("Alarme", h("a", { href: "#/alerts", text: "Warnungen" }));
+  const handover = panel("Weitergabe", h("a", { href: "#/delivery", text: "Übergabe" }));
+  // Figures with a trend line first, the two without one last.
+  const metricDefs = [
+    { id: "snr", label: "SNR", key: "snr_db", unit: "dB", digits: 1 },
+    { id: "crc", label: "FIB-CRC-Fehlerquote", key: "crc_pct", unit: "%", digits: 2, zeroBased: true },
+    { id: "fib", label: "Gültige FIB pro Sekunde", key: "fib_rate", unit: "", digits: 0, zeroBased: true },
+    { id: "freq", label: "Frequenzkorrektur", key: "freq_offset_hz", unit: "Hz", digits: 0 },
+    { id: "level", label: "Signalpegel (relativ)" },
+    { id: "gain", label: "Gain" },
+  ];
+  const metrics = {};
+  for (const def of metricDefs) metrics[def.id] = metricTile(def.label);
+  const trendHint = h("span", { class: "hint" });
   const details = h("div", { class: "grid wide" });
-  add(view, h("h1", { text: "Übersicht" }), alarms, tiles, h("h2", { text: "Empfang" }), rf, details);
+  add(view, h("h1", { text: "Übersicht" }), hero, alarms,
+    h("div", { class: "panels" }, reception.node, alerting.node, handover.node),
+    h("h2", { class: "section" }, "Messwerte", trendHint),
+    h("div", { class: "metrics" }, metricDefs.map((def) => metrics[def.id].node)), details);
 
   async function refresh() {
     let s;
-    try { s = await api("/api/ui/status"); } catch (error) { setChildren(alarms, h("li", { class: "critical", text: error.message })); return; }
+    try { s = await api("/api/ui/status"); } catch (error) {
+      hero.className = "hero bad";
+      setChildren(hero, h("div", { class: "hero-title state bad", text: "Status nicht abrufbar" }), h("div", { class: "hero-sub", text: error.message }));
+      return;
+    }
     const r = s.receiver, b = s.bot, o = b.outbox;
-    setChildren(alarms, ...s.alarms.map((a) => h("li", { class: a.level },
-      h("span", { class: "lvl", text: a.level === "critical" ? "Kritisch" : a.level === "warning" ? "Warnung" : "Hinweis" }), a.text)));
+    const health = healthOf(s);
+    setHealth(health);
+    hero.className = `hero ${health.kind}`;
+    setChildren(hero, h("div", { class: `hero-title state ${health.kind}`, text: health.title }),
+      h("div", { class: "hero-sub", text: [
+        r.channel ? `Kanal ${r.channel}` : "", r.ensemble_label || "",
+        r.last_heartbeat_at ? `Heartbeat ${ageText(r.last_heartbeat_at)}` : "",
+        `Laufzeit ${duration(s.uptime_s)}`,
+      ].filter(Boolean).join(" · ") }));
+    // The alarm that is already the headline is not repeated below it.
+    setChildren(alarms, ...s.alarms.filter((a) => a !== health.alarm).map((a) => h("li", { class: a.level },
+      stateBadge(a.level === "critical" ? "bad" : a.level === "warning" ? "warn" : "info",
+        a.level === "critical" ? "Kritisch" : a.level === "warning" ? "Warnung" : "Hinweis"), h("span", { text: a.text }))));
 
     const decoderOk = !r.backend_error && r.backend_at && age(r.backend_at) < 20;
-    const decoderTile = s.decoder.backend === "none"
+    const decoderState = s.decoder.backend === "none"
       ? stateBadge("unknown", "kein Decoder konfiguriert")
       : decoderOk ? stateBadge("good", "Decoder erreichbar") : stateBadge("bad", "Decoder nicht erreichbar");
-    const syncTile = r.rf_locked ? stateBadge("good", "gültiger FIC")
+    const syncState = r.rf_locked ? stateBadge("good", "gültiger FIC")
       : r.receiver_state === "starting" ? stateBadge("unknown", "startet") : stateBadge("bad", "kein gültiger FIC");
-    const asaMap = {
+    const asaState = {
       monitoring: stateBadge("good", "Kein Alarm signalisiert"),
       active: stateBadge("serious", "ASA-Signalisierung aktiv"),
       not_detected: stateBadge("bad", "Kein FIG 0/15 im Ensemble"),
       unknown: stateBadge("unknown", "Empfang unbekannt"),
-    };
-    const botTile = !b.enabled ? stateBadge("unknown", "deaktiviert")
+    }[r.asa_state];
+    const botState = !b.enabled ? stateBadge("unknown", "deaktiviert")
       : b.problem ? stateBadge("warn", "nicht konfiguriert")
       : o.state === "ok" || o.state === "idle" ? stateBadge(o.last_success_at ? "good" : "unknown", o.last_success_at ? "erreichbar" : "noch keine Übergabe")
       : o.state === "auth_error" ? stateBadge("bad", "Zugang abgelehnt") : stateBadge("warn", "nicht erreichbar");
-    const auxLabels = { disabled: "aus", enabled_shadow: "Schattenbetrieb", enabled: "aktiv" };
-    setChildren(tiles, 
-      tile("SDR / Decoder", decoderTile, r.backend.hardware || r.backend_error || s.decoder.url || "", true),
-      tile("DAB synchronisiert", syncTile, r.last_valid_fib_at ? `letzter gültiger FIB ${ageText(r.last_valid_fib_at)}` : "noch kein FIB empfangen", true),
-      tile("ASA / EWS", asaMap[r.asa_state], r.last_heartbeat_at ? `Heartbeat ${ageText(r.last_heartbeat_at)}` : r.last_asa_signal_at ? `FIG 0/15 ${ageText(r.last_asa_signal_at)}` : "noch kein FIG 0/15 beobachtet", true),
-      tile("Letzter Alarm", r.last_alert_event_at ? fmtTime(r.last_alert_event_at) : "keiner seit Start", r.open_alerts.length ? `${r.open_alerts.length} offene Warninstanz(en)` : "", true),
-      tile("Letzter Warntext", r.last_text_at ? fmtTime(r.last_text_at) : "keiner seit Start", "", true),
-      tile("ASA-Funktionstest", s.function_test && s.function_test.last_at ? `zuletzt ${ageText(s.function_test.last_at)}` : "noch nicht gesehen",
-        s.function_test && s.function_test.last_at ? `${s.function_test.last_24h} in 24 h · Testalarm alle 5 min, kein echter Alarm` : "bundesweiter Testalarm alle 5 min auf 5C", true),
-      tile("Hessenbot-API", botTile, b.problem && b.enabled ? b.problem : o.detail || [
+    const ft = s.function_test;
+    setChildren(reception.body,
+      statusRow("SDR / Decoder", decoderState, r.backend.hardware || r.backend_error || s.decoder.url || ""),
+      statusRow("DAB-Synchronisation", syncState, r.last_valid_fib_at ? `letzter gültiger FIB ${ageText(r.last_valid_fib_at)}` : "noch kein FIB empfangen"),
+      statusRow("ASA / EWS", asaState, r.last_heartbeat_at ? `Heartbeat ${ageText(r.last_heartbeat_at)}` : r.last_asa_signal_at ? `FIG 0/15 ${ageText(r.last_asa_signal_at)}` : "noch kein FIG 0/15 beobachtet"));
+    setChildren(alerting.body,
+      statusRow("Letzter Alarm", r.last_alert_event_at ? fmtTime(r.last_alert_event_at) : "keiner seit Start", r.open_alerts.length ? `${r.open_alerts.length} offene Warninstanz(en)` : ""),
+      statusRow("Letzter Warntext", r.last_text_at ? fmtTime(r.last_text_at) : "keiner seit Start", ""),
+      statusRow("ASA-Funktionstest", ft && ft.last_at ? `zuletzt ${ageText(ft.last_at)}` : "noch nicht gesehen",
+        ft && ft.last_at ? `${ft.last_24h} in 24 h · Testalarm alle 5 min, kein echter Alarm` : "bundesweiter Testalarm alle 5 min auf 5C"));
+    setChildren(handover.body,
+      statusRow("Hessenbot-API", botState, b.problem && b.enabled ? b.problem : o.detail || [
         { tls: "TLS", http_loopback: "HTTP, gleiches Gerät (Loopback)", http_local_host: "HTTP, gleiches Gerät", http_allowed: "HTTP unverschlüsselt (ausdrücklich erlaubt)" }[b.connection],
         o.last_success_at ? `letzte Übergabe ${ageText(o.last_success_at)}` : "",
-      ].filter(Boolean).join(" · "), true),
-      tile("Outbox", `${o.pending} ausstehend`, `${o.delivered} übergeben, ${o.dead_letter} abgelehnt, ${o.conflict} Konflikt`),
-      tile("AUX-Processor", auxLabels[s.aux.mode] || s.aux.mode, s.aux.last_error ? `Fehler: ${s.aux.last_error}` : s.aux.last_result_at ? `letztes Ergebnis ${ageText(s.aux.last_result_at)}` : "", true),
-    );
+      ].filter(Boolean).join(" · ")),
+      statusRow("Outbox", `${o.pending} ausstehend`, `${o.delivered} übergeben, ${o.dead_letter} abgelehnt, ${o.conflict} Konflikt`),
+      statusRow("AUX-Processor", AUX_MODE[s.aux.mode] || s.aux.mode, s.aux.last_error ? `Fehler: ${s.aux.last_error}` : s.aux.last_result_at ? `letztes Ergebnis ${ageText(s.aux.last_result_at)}` : ""));
 
     const stale = r.backend_at && age(r.backend_at) > 15;
     const staleNote = stale ? ` (veraltet, ${ageText(r.backend_at)})` : "";
     const ratio = r.fib_crc_error_ratio;
-    setChildren(rf, 
-      tile("SNR", na(r.backend.snr_db, "dB"), `Messung ${r.backend_at ? fmtTime(r.backend_at, false) : "nicht verfügbar"}${staleNote}`),
-      tile("Signalpegel (relativ)", na(r.backend.signal_dbfs, "dBFS"), "nicht kalibriert; kein absoluter Pegel in dBm"),
-      tile("FIB-CRC-Fehlerquote", ratio === null ? "nicht verfügbar" : `${fmtNumber(ratio * 100, 2)} %`,
-        `${r.fib_crc_failed} fehlerhaft von ${r.fib_ok + r.fib_crc_failed} FIB in ${r.fib_window_s} s`),
-      tile("Gültige FIB pro Sekunde", r.fib_window_s ? fmtNumber(r.fib_ok / r.fib_window_s, 0) : "nicht verfügbar", "Sollwert im Mode I: 125"),
-      tile("Frequenzkorrektur", na(r.backend.frequency_offset_hz, "Hz", 0), staleNote.trim()),
-      tile("Gain", na(r.backend.gain_db, "dB"), (r.backend.implausible || []).some((x) => x.startsWith("gain_db"))
-        ? `Decoder meldet unplausiblen Wert (${(r.backend.implausible.find((x) => x.startsWith("gain_db")) || "").split("=")[1]}); nicht übernommen`
-        : `Einstellung: ${s.settings.gain === "auto" ? "automatisch" : "Stufe " + s.settings.gain}`),
-    );
+    const badGain = (r.backend.implausible || []).find((x) => x.startsWith("gain_db"));
+    metrics.snr.set(na(r.backend.snr_db, "dB"), `Messung ${r.backend_at ? fmtTime(r.backend_at, false) : NA}${staleNote}`);
+    metrics.crc.set(ratio === null ? NA : `${fmtNumber(ratio * 100, 2)} %`, `${r.fib_crc_failed} fehlerhaft von ${r.fib_ok + r.fib_crc_failed} FIB in ${r.fib_window_s} s`);
+    metrics.fib.set(r.fib_window_s ? fmtNumber(r.fib_ok / r.fib_window_s, 0) : NA, "Sollwert im Mode I: 125");
+    metrics.freq.set(na(r.backend.frequency_offset_hz, "Hz", 0), staleNote.trim());
+    metrics.level.set(na(r.backend.signal_dbfs, "dBFS"), "nicht kalibriert; kein absoluter Pegel in dBm");
+    metrics.gain.set(na(r.backend.gain_db, "dB"), badGain
+      ? `Decoder meldet unplausiblen Wert (${badGain.split("=")[1]}); nicht übernommen`
+      : `Einstellung: ${s.settings.gain === "auto" ? "automatisch" : "Stufe " + s.settings.gain}`);
 
     const sys = s.system.values || {};
-    setChildren(details, 
+    setChildren(details,
       h("div", { class: "card" }, h("h2", { text: "Empfänger" }), kv([
-        ["Kanal / Frequenz", `${r.channel || "nicht verfügbar"} / ${r.frequency_hz ? fmtNumber(r.frequency_hz / 1e6, 3) + " MHz" : "nicht verfügbar"}`],
+        ["Kanal / Frequenz", `${r.channel || NA} / ${r.frequency_hz ? fmtNumber(r.frequency_hz / 1e6, 3) + " MHz" : NA}`],
         ["Ensemble", r.ensemble_id ? `${r.ensemble_label || "(ohne Label)"} · EId ${r.ensemble_id}${r.ecc ? " · ECC " + r.ecc : ""}` : null],
         ["Überwachter Dienst (SId)", r.monitored_service],
-        ["Offene Instanzen", r.open_alerts.length ? r.open_alerts.map((a) => `${a.phase} (${a.scope === "oe" ? "anderes Ensemble" : "dieses Ensemble"})`).join(", ") : "keine"],
-        ["Empfängerzustand", r.receiver_state],
-        ["Decoder-Watchdog", s.decoder.watchdog_state ? `${s.decoder.watchdog_state}${s.decoder.last_watchdog_action ? " · " + s.decoder.last_watchdog_action : ""}` : null],
+        ["Offene Instanzen", r.open_alerts.length ? r.open_alerts.map((a) => `${PHASE_LABEL[a.phase] || a.phase} (${a.scope === "oe" ? "anderes Ensemble" : "dieses Ensemble"})`).join(", ") : "keine"],
+        ["Empfängerzustand", RECEIVER_STATE[r.receiver_state] || r.receiver_state],
+        ["Decoder-Watchdog", s.decoder.watchdog_state ? `${WATCHDOG_STATE[s.decoder.watchdog_state] || s.decoder.watchdog_state}${s.decoder.last_watchdog_action ? " · " + s.decoder.last_watchdog_action : ""}` : null],
         ["Journaline-Schnittstelle", s.decoder.journaline_endpoint === true ? "vorhanden" : s.decoder.journaline_endpoint === false ? "vom Backend nicht angeboten" : "noch nicht geprüft"],
       ])),
       h("div", { class: "card" }, h("h2", { text: "Zeit und Versionen" }), kv([
         ["Systemzeit", fmtTime(s.now)],
-        ["Zeitqualität", { synced: "synchronisiert", broadcast_validated: "durch DAB-Zeit bestätigt", uncertain: "unsicher" }[r.time_quality]],
+        ["Zeitqualität", TIME_QUALITY[r.time_quality] || r.time_quality],
         ["DAB-Ensemblezeit", r.broadcast_time ? `${fmtTime(r.broadcast_time)} (Abweichung ${na(r.broadcast_delta_s, "s", 1)})` : null],
         ["Gateway", `${s.software_version} · ID ${s.gateway_id}`],
         ["Decoder", `${r.backend_name} ${r.backend_version}`],
         ["Laufzeit", duration(s.uptime_s)],
-        ["Letzte Starts", s.last_restarts.map((x) => fmtTime(x.started_at)).join(" · ")],
+        ["Letzte Starts", s.last_restarts.length ? h("ul", {}, s.last_restarts.map((x) => h("li", { text: fmtTime(x.started_at) }))) : null],
       ])),
       h("div", { class: "card" }, h("h2", { text: "System" }), kv([
         ["CPU", na(sys.cpu_pct, "%")], ["Last (1 min)", na(sys.load1, "", 2)],
         ["RAM", sys.mem_used_mb == null ? null : `${fmtNumber(sys.mem_used_mb, 0)} von ${fmtNumber(sys.mem_total_mb, 0)} MB`],
-        ["Prozess (RSS / Threads)", sys.rss_mb == null ? `nicht verfügbar / ${sys.threads || "?"}` : `${fmtNumber(sys.rss_mb, 0)} MB / ${sys.threads}`],
+        ["Prozess (RSS / Threads)", sys.rss_mb == null ? `${NA} / ${sys.threads || "?"}` : `${fmtNumber(sys.rss_mb, 0)} MB / ${sys.threads}`],
         ["Temperatur", na(sys.temp_c, "°C")],
         ["Speicher frei", s.storage.free_mb == null ? null : `${fmtNumber(s.storage.free_mb, 0)} von ${fmtNumber(s.storage.total_mb, 0)} MB (Minimum ${fmtNumber(s.storage.min_free_mb, 0)} MB)`],
         ["Datenbank / Artefakte", `${na(s.database.size_mb, "MB", 1)} / ${na(sys.artifacts_mb, "MB", 1)}`],
-        ["USB-Aussetzer", "nicht verfügbar (vom Decoder nicht gemeldet)"],
+        ["USB-Aussetzer", `${NA} (vom Decoder nicht gemeldet)`],
         ["Datenalter Systemwerte", s.system.at ? ageText(s.system.at) : null],
       ])),
     );
   }
+
+  // The course of the last minutes inside the figures. Loaded far less often than the state.
+  let trend = [];
+  function drawTrend() {
+    if (!view.isConnected) return;
+    let any = false;
+    for (const def of metricDefs) {
+      if (!def.key) continue;
+      const box = metrics[def.id].spark;
+      sparkline(box, trend, Object.assign({ title: def.label, formatTime: chartTime }, def));
+      any = any || box.childNodes.length > 0;
+    }
+    trendHint.textContent = any ? "Linie: Verlauf der letzten 15 Minuten" : "";
+  }
+  async function refreshTrend() {
+    try { trend = deriveRf(await api("/api/ui/rf/series?range=15m")).points; } catch (_e) { trend = []; }
+    drawTrend();
+  }
+  let resizeTimer = null;
+  const onResize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawTrend, 250); };
+  window.addEventListener("resize", onResize);
+  state.cleanup.push(() => { clearTimeout(resizeTimer); window.removeEventListener("resize", onResize); });
+
   await refresh();
   every(view, 3000, refresh);
+  refreshTrend();
+  every(view, 20000, refreshTrend);
 }
 
 // ---------------------------------------------------------------- RF analysis
@@ -328,7 +475,8 @@ async function pageRf(view) {
     } }));
   }
   add(view, h("h1", { text: "RF-Analyse" }),
-    h("div", { class: "filters" }, seg, tableToggle, h("span", { class: "spacer" }), h("span", { class: "muted", text: "Export:" }), exportCsv, exportJson),
+    h("div", { class: "filters toolbar" }, seg, tableToggle, h("span", { class: "spacer" }),
+      h("span", { class: "row" }, h("span", { class: "muted", text: "Export:" }), exportCsv, exportJson)),
     summary, charts, tableBox,
     h("div", { class: "card" }, h("h2", { text: "Ensemble und Dienste" }),
       h("p", { class: "muted", text: "Wird nur auf Anforderung geladen, damit der Decoder nicht belastet wird." }),
@@ -338,7 +486,7 @@ async function pageRf(view) {
     { key: "snr_db", title: "SNR", unit: "dB", digits: 1, bandMin: "snr_min", bandMax: "snr_max" },
     { key: "freq_offset_hz", title: "Frequenzkorrektur", unit: "Hz", digits: 0 },
     { key: "crc_pct", title: "FIB-CRC-Fehlerquote", unit: "%", digits: 2, zeroBased: true },
-    { key: "fib_rate", title: "Gültige FIB pro Sekunde", unit: "", digits: 0, zeroBased: true, reference: { value: 125, label: "Soll" } },
+    { key: "fib_rate", title: "Gültige FIB pro Sekunde", unit: "", digits: 0, zeroBased: true, reference: { value: 125, label: "Sollwert" } },
   ];
 
   async function load() {
@@ -349,27 +497,21 @@ async function pageRf(view) {
     exportCsv.href = `/api/ui/rf/series?range=${range}&format=csv`;
     exportJson.href = `/api/ui/rf/series?range=${range}`;
     exportJson.setAttribute("download", `rf-${range}.json`);
-    const points = data.points;
-    const step = points.length > 1 ? Math.max(1, (points[points.length - 1].ts - points[0].ts) / (points.length - 1)) : 1;
-    for (const p of points) {
-      const total = (p.fib_ok || 0) + (p.fib_crc_failed || 0);
-      p.crc_pct = p.fib_ok === null || p.fib_ok === undefined || total === 0 ? null : (100 * (p.fib_crc_failed || 0)) / total;
-      const seconds = p.samples ? p.samples : data.source === "rf_rollup" ? 60 : step;
-      p.fib_rate = p.fib_ok === null || p.fib_ok === undefined ? null : p.fib_ok / seconds;
-    }
+    const points = deriveRf(data).points;
     const s = data.summary;
     setChildren(summary, 
-      tile("SNR min / max", `${na(s.snr_min, "", 1)} / ${na(s.snr_max, "dB", 1)}`, "im gewählten Zeitraum", true),
-      tile("SNR Mittel / Median", `${na(s.snr_avg, "", 1)} / ${na(s.snr_median, "dB", 1)}`, "", true),
-      tile("FIB-CRC-Fehlerquote", s.fib_crc_error_ratio === null ? "nicht verfügbar" : `${fmtNumber(s.fib_crc_error_ratio * 100, 3)} %`,
-        `${s.fib_crc_failed} fehlerhaft von ${s.fib_ok + s.fib_crc_failed} FIB`, true),
-      tile("Datenquelle", { memory: "Arbeitsspeicher (1 s)", rf_samples: "Detailwerte (1 s)", rf_rollup: "Minutenwerte" }[data.source], `${points.length} Punkte`, true),
+      tile("SNR min / max", naPair(s.snr_min, s.snr_max, "dB", 1), "im gewählten Zeitraum"),
+      tile("SNR Mittel / Median", naPair(s.snr_avg, s.snr_median, "dB", 1), "im gewählten Zeitraum"),
+      tile("FIB-CRC-Fehlerquote", s.fib_crc_error_ratio === null ? NA : `${fmtNumber(s.fib_crc_error_ratio * 100, 3)} %`,
+        `${fmtNumber(s.fib_crc_failed, 0)} fehlerhaft von ${fmtNumber(s.fib_ok + s.fib_crc_failed, 0)} FIB`),
+      tile("Datenquelle", { memory: "Arbeitsspeicher (1 s)", rf_samples: "Detailwerte (1 s)", rf_rollup: "Minutenwerte" }[data.source], `${fmtNumber(points.length, 0)} Punkte`, true),
     );
     charts.replaceChildren();
     for (const def of defs) {
       const box = h("div");
       const sub = def.bandMin && data.source === "rf_rollup" ? "Linie: Minutenmittel, Fläche: Minimum bis Maximum" : "Lücken: kein Messwert (nicht interpoliert)";
-      charts.appendChild(h("div", { class: "card chart" }, h("h2", { text: `${def.title}${def.unit ? " in " + def.unit : ""}` }), h("div", { class: "sub", text: sub }), box));
+      charts.appendChild(h("div", { class: "card chart" }, h("h2", { text: `${def.title}${def.unit ? " in " + def.unit : ""}` }),
+        h("div", { class: "sub", text: sub }), box));
       lineChart(box, points, Object.assign({ formatTime: chartTime }, def, data.source === "rf_rollup" ? {} : { bandMin: null, bandMax: null }));
     }
     const strip = h("div");
@@ -434,6 +576,16 @@ function alertBadges(a) {
   return h("span", { class: "row" }, out);
 }
 
+// Hand-over of one alert message: what is still open comes first.
+function deliveryCell(a) {
+  const out = [];
+  if (a.failed) out.push(chip("bad", `${a.failed} Fehler`));
+  if (a.pending) out.push(chip("unknown", `${a.pending} offen`));
+  if (a.delivered) out.push(chip("good", `${a.delivered} übergeben`));
+  if (a.set_aside) out.push(chip("idle", `${a.set_aside} abgelegt`));
+  return out.length ? h("span", { class: "row" }, out) : h("span", { class: "muted", text: "nichts zu übergeben" });
+}
+
 async function pageAlerts(view) {
   const f = {
     q: h("input", { type: "search", placeholder: "Volltext, ID, Dienst" }),
@@ -449,14 +601,17 @@ async function pageAlerts(view) {
   };
   const result = h("div");
   const label = (text, control) => h("label", {}, text, control);
+  // The list starts with the newest hundred; more are fetched on request.
+  const PAGE = 100, MOST = 500;
+  let shown = PAGE;
   add(view, h("h1", { text: state.ns === "test" ? "Warnungen (Testdaten)" : "Warnungen" }),
-    h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); load(); } },
+    h("form", { class: "filters bar", onsubmit: (e) => { e.preventDefault(); shown = PAGE; load(); } },
       label("Suche", f.q), label("Phase", f.phase), label("Test / Live", f.test), label("Inhalt", f.content),
       label("Gebiet", f.relevance), label("von", f.since), label("bis", f.until),
       h("button", { type: "submit", class: "primary", text: "Filtern" })), result);
 
   async function load() {
-    const params = new URLSearchParams({ ns: state.ns });
+    const params = new URLSearchParams({ ns: state.ns, limit: String(shown) });
     for (const key of ["q", "phase", "content", "relevance"]) if (f[key].value) params.set(key, f[key].value);
     params.set("category", f.test.value);
     if (f.since.value) params.set("since", f.since.value);
@@ -468,20 +623,27 @@ async function pageAlerts(view) {
       setChildren(result,
         h("p", { class: "muted" }, `${data.total} Warninstanz(en)`,
           data.function_tests_hidden ? ` · ${data.function_tests_hidden} ${data.function_tests_hidden === 1 ? "Meldung" : "Meldungen"} des ASA-Funktionstests ausgeblendet ` : "",
-          data.function_tests_hidden ? h("button", { type: "button", class: "link", text: "einblenden", onclick: () => { f.test.value = "all"; load(); } }) : null),
+          data.function_tests_hidden ? h("button", { type: "button", class: "link", text: "einblenden", onclick: () => { f.test.value = "all"; shown = PAGE; load(); } }) : null),
         data.function_tests_hidden && !data.total ? h("p", { class: "note", text: FUNCTION_TEST_TEXT }) : null,
-        table([
-        { title: "Zeit", render: (a) => fmtTime(a.first_seen_at) },
-        { title: "Quelle", render: (a) => (a.scope === "oe" ? `anderes Ensemble ${a.other_ensemble_id}` : `${a.service_label || "Dienst unbekannt"} · SubCh ${a.subchannel_id ?? "?"}`) },
-        { title: "Phase", render: (a) => `${PHASE_LABEL[a.phase] || a.phase} · ${STATE_LABEL[a.state] || a.state}` },
-        { title: "Stage / IId", render: (a) => (a.stage_raw === null ? "nicht empfangen" : `${STAGES[a.stage_raw]} · IId ${a.incident_id}`) },
-        { title: "Test / Live", render: alertBadges },
-        { title: "Gebiet", render: (a) => h("div", {}, h("div", { text: areaLabel(a.area, a.area_scope) }), h("div", { class: "muted", text: relevanceText(a.relevance, data.region_name || "Region", a.area) })) },
-        { title: "Inhalt", render: (a) => CONTENT_LABEL[a.content_status] || a.content_status },
-        { title: "Text", render: (a) => (a.original_text ? a.original_text.slice(0, 90) + (a.original_text.length > 90 ? " …" : "") : "") },
-        { title: "Übergabe", render: (a) => `${a.delivered} ok${a.pending ? `, ${a.pending} offen` : ""}${a.failed ? `, ${a.failed} Fehler` : ""}${a.set_aside ? `, ${a.set_aside} abgelegt` : ""}` },
-        { title: "AUX", render: (a) => a.processor_state || "" },
-      ], data.items, (a) => { location.hash = `#/alerts/${a.alert_id}`; }));
+        h("div", { class: "card" }, table([
+          { title: "Zeit", render: (a) => h("span", { class: "nowrap", text: fmtTime(a.first_seen_at) }) },
+          { title: "Gebiet", render: (a) => h("div", {}, h("div", { class: "strong", text: areaLabel(a.area, a.area_scope) }),
+            h("div", { class: "sub", text: relevanceText(a.relevance, data.region_name || "Region", a.area) })) },
+          { title: "Test / Live", render: alertBadges },
+          { title: "Verlauf", render: (a) => h("div", {}, alertState(a),
+            h("div", { class: "sub", text: a.stage_raw === null ? "Stufe nicht empfangen" : `${STAGES[a.stage_raw]} · IId ${a.incident_id}` })) },
+          { title: "Inhalt", render: (a) => (a.original_text
+            ? h("div", {}, h("div", { text: a.original_text.slice(0, 90) + (a.original_text.length > 90 ? " …" : "") }),
+              h("div", { class: "sub", text: CONTENT_LABEL[a.content_status] || a.content_status }))
+            : h("span", { class: "muted", text: CONTENT_LABEL[a.content_status] || a.content_status })) },
+          { title: "Quelle", render: (a) => (a.scope === "oe" ? `anderes Ensemble ${a.other_ensemble_id}` : `${a.service_label || "Dienst unbekannt"} · SubCh ${a.subchannel_id ?? "?"}`) },
+          { title: "Übergabe", render: deliveryCell },
+          { title: "AUX", optional: true, render: (a) => JOB_STATE[a.processor_state] || a.processor_state || "" },
+        ], data.items, (a) => { location.hash = `#/alerts/${a.alert_id}`; }),
+        data.total > data.items.length ? h("div", { class: "pager" }, `${data.items.length} von ${data.total} angezeigt`,
+          shown < MOST
+            ? h("button", { type: "button", text: "weitere anzeigen", onclick: () => { shown = Math.min(MOST, shown + PAGE); load(); } })
+            : "Mehr zeigt die Liste nicht auf einmal – bitte Zeitraum oder Filter eingrenzen.") : null));
     } catch (error) { setChildren(result, errorNote(error)); }
   }
   await load();
@@ -490,7 +652,7 @@ async function pageAlerts(view) {
 
 function highlightSpans(text, spans) {
   const box = h("div", { class: "original" });
-  if (!text) { box.textContent = "Kein Warntext empfangen."; return box; }
+  if (!text) { box.textContent = "Kein Warntext empfangen."; box.classList.add("none"); return box; }
   const chars = Array.from(text); // code points, as in the contract
   const sorted = (spans || []).slice().sort((a, b) => a.start - b.start);
   let position = 0;
@@ -504,22 +666,42 @@ function highlightSpans(text, spans) {
   return box;
 }
 
+// The phases of one alert message in the order they are sent, with what was received of each.
+function phaseSteps(frames) {
+  const seen = {};
+  for (const x of frames) {
+    const form = x.decoded && x.decoded.form;
+    if (!form) continue;
+    const entry = seen[form] || (seen[form] = { first: x.first_seen_at, count: 0 });
+    if (x.first_seen_at < entry.first) entry.first = x.first_seen_at;
+    entry.count += x.seen_count || 0;
+  }
+  const order = ["pre_trigger", "trigger", "sustain", "end"];
+  if (!order.some((key) => seen[key])) return null;
+  return h("ol", { class: "steps" }, order.map((key) => h("li", { class: seen[key] ? "seen" : null },
+    h("div", { class: "name", text: PHASE_LABEL[key] }),
+    h("div", { class: "when", text: seen[key] ? `ab ${fmtTime(seen[key].first, false)} · ${seen[key].count}× empfangen` : "nicht beobachtet" }))));
+}
+
 async function pageAlert(view, alertId) {
   let d, region;
   try {
     [d, region] = await Promise.all([api(`/api/ui/alerts/${encodeURIComponent(alertId)}?${nsQuery()}`), api("/api/ui/region")]);
-  } catch (error) { add(view, h("p", {}, h("a", { href: "#/alerts", text: "zurück" })), errorNote(error)); return; }
+  } catch (error) { add(view, h("a", { class: "back", href: "#/alerts", text: "← alle Warnungen" }), errorNote(error)); return; }
   const i = d.instance;
   const last = d.revisions[d.revisions.length - 1];
   const env = last ? last.envelope : null;
   const lastResult = d.processor_results.filter((r) => r.response).slice(-1)[0];
   const spans = lastResult && lastResult.response && lastResult.valid ? lastResult.response.evidence_spans : [];
 
-  add(view, 
-    h("p", {}, h("a", { href: "#/alerts", text: "← alle Warnungen" })),
-    h("h1", { text: `Warninstanz ${i.alert_id.slice(0, 8)}` }),
-    h("div", { class: "row" }, alertBadges(i), h("span", { class: "spacer" }),
-      h("a", { href: `/api/ui/export/alert/${encodeURIComponent(i.alert_id)}?${nsQuery()}`, text: "Debug-Bundle exportieren (anonymisiert)" })),
+  const source = i.scope === "oe" ? `Verweis auf anderes Ensemble ${i.other_ensemble_id}` : `${i.runtime.service_label || "Dienst unbekannt"} · ${i.runtime.ensemble_label || "Ensemble " + (i.ensemble_id || "?")}`;
+  add(view,
+    h("a", { class: "back", href: "#/alerts", text: "← alle Warnungen" }),
+    h("div", { class: "page-head" },
+      h("h1", { text: `Warnung vom ${fmtTime(i.first_seen_at)}` }),
+      h("p", { class: "muted", text: `${source} · Warninstanz ${i.alert_id.slice(0, 8)}` }),
+      h("div", { class: "row" }, alertState(i), alertBadges(i), h("span", { class: "spacer" }),
+        h("a", { href: `/api/ui/export/alert/${encodeURIComponent(i.alert_id)}?${nsQuery()}`, text: "Debug-Bundle exportieren (anonymisiert)" }))),
   );
   if (i.state === "ended" || i.phase === "end") {
     add(view, h("p", { class: "note warn", text: "Die Aussendung dieser Alarmmeldung ist beendet. Das ist keine amtliche Entwarnung." }));
@@ -531,20 +713,28 @@ async function pageAlert(view, alertId) {
   const area = env ? env.warning.area : null;
   const hasCells = !!(area && area.geometry);
   const mapBox = h("div");
-  add(view, h("div", { class: "grid wide" },
-    h("div", { class: "card" }, h("h2", { text: "Originaltext" }),
-      highlightSpans(env && env.warning.original_text, spans),
-      h("p", { class: "muted", text: env ? `${CONTENT_LABEL[env.warning.content_status]} · Herkunft: ${env.warning.text_origin} · Sprache: ${env.warning.language || "unbekannt"}` : "" }),
-      spans.length ? h("p", { class: "muted", text: "Markiert: Belegstellen des Processor-Kandidaten (Vorschläge, keine Garantie)." }) : null),
-    h("div", { class: "card" }, h("h2", { text: "Quelle und Zustand" }), kv([
-      ["Erste Beobachtung", fmtTime(i.first_seen_at)], ["Zuletzt gesehen", fmtTime(i.last_seen_at)],
-      ["Empfangsphase", `${PHASE_LABEL[i.phase]} · ${STATE_LABEL[i.state] || i.state}${i.end_reason ? " (" + i.end_reason + ")" : ""}`],
-      ["Stage (roh)", i.stage_raw === null ? "nicht empfangen" : `${i.stage_raw} = ${STAGES[i.stage_raw]}`],
-      ["Incident Identifier", i.incident_id], ["Ensemble / ECC", `${i.ensemble_id || "?"} / ${i.ecc || "?"}`],
-      ["Dienst / Sub-Channel", i.scope === "oe" ? `anderes Ensemble ${i.other_ensemble_id}` : `${i.service_id || "?"} ${i.runtime.service_label || ""} / ${i.subchannel_id ?? "?"}`],
-      ["Zeitqualität", env ? env.time_quality : null], ["Decoder", env ? `${env.source.decoder_name} ${env.source.decoder_version}` : null],
-      ["Revisionen", String(i.current_revision)],
-    ])),
+  const steps = phaseSteps(d.raw_frames);
+  const sent = i.trigger_at && i.ended_at ? Math.round((new Date(i.ended_at) - new Date(i.trigger_at)) / 1000) : null;
+  if (steps) {
+    add(view, h("div", { class: "card" }, h("h2", { text: "Ablauf der Aussendung" }), steps,
+      h("p", { class: "muted", text: (sent !== null && sent >= 0 ? `Vom Trigger bis zum Ende: ${duration(sent)}. ` : "")
+        + "Pre-trigger kündigt den Alarm an, Trigger löst ihn aus, Sustain hält ihn, End beendet die Aussendung." })));
+  }
+  add(view, h("div", { class: "detail" },
+    h("div", { class: "stack" },
+      h("div", { class: "card" }, h("h2", { text: "Originaltext" }),
+        highlightSpans(env && env.warning.original_text, spans),
+        h("p", { class: "muted", text: env ? `${CONTENT_LABEL[env.warning.content_status]} · Herkunft: ${env.warning.text_origin} · Sprache: ${env.warning.language || "unbekannt"}` : "" }),
+        spans.length ? h("p", { class: "muted", text: "Markiert: Belegstellen des Processor-Kandidaten (Vorschläge, keine Garantie)." }) : null),
+      h("div", { class: "card" }, h("h2", { text: "Quelle und Zustand" }), kv([
+        ["Erste Beobachtung", fmtTime(i.first_seen_at)], ["Zuletzt gesehen", fmtTime(i.last_seen_at)],
+        ["Empfangsphase", `${PHASE_LABEL[i.phase]} · ${STATE_LABEL[i.state] || i.state}${i.end_reason ? " (" + i.end_reason + ")" : ""}`],
+        ["Stage (roh)", i.stage_raw === null ? "nicht empfangen" : `${i.stage_raw} = ${STAGES[i.stage_raw]}`],
+        ["Incident Identifier", i.incident_id], ["Ensemble / ECC", `${i.ensemble_id || "?"} / ${i.ecc || "?"}`],
+        ["Dienst / Sub-Channel", i.scope === "oe" ? `anderes Ensemble ${i.other_ensemble_id}` : `${i.service_id || "?"} ${i.runtime.service_label || ""} / ${i.subchannel_id ?? "?"}`],
+        ["Zeitqualität", env ? TIME_QUALITY[env.time_quality] || env.time_quality : null], ["Decoder", env ? `${env.source.decoder_name} ${env.source.decoder_version}` : null],
+        ["Revisionen", String(i.current_revision)],
+      ]))),
     h("div", { class: "card chart" }, h("h2", { text: "Warngebiet" }),
       h("p", { class: "area-title", text: areaLabel(i.area, area ? area.scope : null) }),
       kv([
@@ -595,7 +785,7 @@ async function pageAlert(view, alertId) {
     d.processor_jobs.filter((j) => j.state === "skipped").map((j) => h("p", { class: "note", text: `Revision ${j.revision}: kein Job - ${j.last_error}` }))));
 
   add(view, h("div", { class: "card" }, h("h2", { text: "Übergabe an den Bot" }), table([
-    { title: "Rev", key: "revision", num: true }, { title: "Ereignis", key: "event_type" }, { title: "Zustand", key: "state" },
+    { title: "Rev", key: "revision", num: true }, { title: "Ereignis", key: "event_type" }, { title: "Zustand", render: (o) => outboxState(o.state) },
     { title: "Versuche", key: "attempts", num: true }, { title: "Erzeugt", render: (o) => fmtTime(o.created_at) },
     { title: "Bestätigt (ACK)", render: (o) => (o.delivered_at ? fmtTime(o.delivered_at) : "") },
     { title: "HTTP", key: "last_http_status", num: true }, { title: "Fehler", key: "last_error" },
@@ -623,8 +813,8 @@ async function pageEvents(view) {
   const only = h("input", { type: "checkbox" });
   const result = h("div");
   add(view, h("h1", { text: "Rohereignisse" }),
-    h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); load(); } },
-      h("label", {}, "Ereignisart beginnt mit", kind), h("label", {}, "nur nicht zugeordnete", only), h("button", { type: "submit", class: "primary", text: "Filtern" })), result);
+    h("form", { class: "filters bar", onsubmit: (e) => { e.preventDefault(); load(); } },
+      h("label", {}, "Ereignisart beginnt mit", kind), h("label", { class: "check" }, only, "nur nicht zugeordnete"), h("button", { type: "submit", class: "primary", text: "Filtern" })), result);
   async function load() {
     try {
       const data = await api(`/api/ui/events?${nsQuery()}&kind=${encodeURIComponent(kind.value)}&unassigned=${only.checked ? 1 : 0}`);
@@ -654,9 +844,9 @@ async function pageDelivery(view) {
       const open = (w.dead_letter ?? 0) + (w.conflict ?? 0);
       setChildren(box, 
         h("div", { class: "grid" },
-          tile("Zustand", w.state || "nicht aktiv", w.detail || "", true), tile("Ausstehend", String(w.pending ?? 0), w.oldest_pending_at ? `älteste seit ${fmtTime(w.oldest_pending_at)}` : ""),
+          tile("Zustand", WORKER_STATE[w.state] || w.state || "nicht aktiv", w.detail || "", true), tile("Ausstehend", String(w.pending ?? 0), w.oldest_pending_at ? `älteste seit ${fmtTime(w.oldest_pending_at)}` : ""),
           tile("Übergeben", String(w.delivered ?? 0), w.last_success_at ? `zuletzt ${ageText(w.last_success_at)}` : ""), tile("Abgelehnt / Konflikt", `${w.dead_letter ?? 0} / ${w.conflict ?? 0}`, w.set_aside ? `${w.set_aside} als erledigt abgelegt` : "bleiben zur Klärung erhalten")),
-        open && isAdmin() && state.ns === "live" ? h("p", { class: "row" },
+        open && isAdmin() && state.ns === "live" ? h("div", { class: "row actions" },
           h("button", { type: "button", text: `Alle ${open} abgelehnten als erledigt ablegen`, onclick: async () => {
             if (!confirm(`${open} abgelehnte Ereignisse als erledigt ablegen? Sie bleiben gespeichert, werden aber nicht mehr übergeben.`)) return;
             try { await api("/api/ui/outbox/set-aside", { method: "POST", body: {} }); load(); } catch (error) { alert(error.message); }
@@ -666,7 +856,7 @@ async function pageDelivery(view) {
         h("div", { class: "card" }, table([
           { title: "Nr", key: "seq", num: true }, { title: "Erzeugt", render: (o) => fmtTime(o.created_at) },
           { title: "Warninstanz", render: (o) => h("a", { href: `#/alerts/${o.alert_id}`, text: `${o.alert_id.slice(0, 8)} r${o.revision}` }) },
-          { title: "Ereignis", key: "event_type" }, { title: "Zustand", key: "state" }, { title: "Versuche", key: "attempts", num: true },
+          { title: "Ereignis", key: "event_type" }, { title: "Zustand", render: (o) => outboxState(o.state) }, { title: "Versuche", key: "attempts", num: true },
           { title: "HTTP", key: "last_http_status", num: true }, { title: "Bytes", key: "bytes", num: true }, { title: "Fehler", key: "last_error" },
           { title: "", render: (o) => ((o.state === "dead_letter" || o.state === "conflict") && isAdmin() && state.ns === "live"
             ? h("span", { class: "row" },
@@ -705,13 +895,13 @@ async function pageAux(view) {
       const data = await api(`/api/ui/processor?${nsQuery()}`);
       const w = data.worker;
       setChildren(box, 
-        h("div", { class: "grid" }, tile("Modus", { disabled: "aus", enabled_shadow: "Schattenbetrieb", enabled: "aktiv" }[w.mode] || w.mode, w.url, true),
-          tile("Jobs", Object.keys(w.jobs).map((k) => `${k}: ${w.jobs[k]}`).join(" · ") || "keine", "", true), tile("Letzter Fehler", w.last_error || "keiner", "", true)),
+        h("div", { class: "grid" }, tile("Modus", AUX_MODE[w.mode] || w.mode, w.url, true),
+          tile("Jobs", Object.keys(w.jobs).map((k) => `${JOB_STATE[k] || k}: ${w.jobs[k]}`).join(" · ") || "keine", "", true), tile("Letzter Fehler", w.last_error || "keiner", "", true)),
         h("p", { class: "note", text: "Der Processor bearbeitet eine Kopie. Die Originalrevision wird unabhängig davon übergeben. Im Schattenbetrieb werden Ergebnisse nur lokal protokolliert." }),
         h("div", { class: "card" }, table([
           { title: "Erzeugt", render: (j) => fmtTime(j.created_at) },
           { title: "Warninstanz", render: (j) => h("a", { href: `#/alerts/${j.alert_id}`, text: `${j.alert_id.slice(0, 8)} r${j.revision}` }) },
-          { title: "Job", key: "state" }, { title: "Ergebnis", key: "result_status" }, { title: "Verbleib", key: "disposition" },
+          { title: "Job", render: (j) => JOB_STATE[j.state] || j.state }, { title: "Ergebnis", key: "result_status" }, { title: "Verbleib", key: "disposition" },
           { title: "Kurztext", key: "summary" }, { title: "Bytes", key: "summary_utf8_bytes", num: true }, { title: "Versuche", key: "attempts", num: true }, { title: "Hinweis", key: "last_error" },
         ], data.jobs)));
     } catch (error) { setChildren(box, errorNote(error)); }
@@ -754,7 +944,7 @@ async function pageTest(view) {
         tile("Position", s.duration_s ? `${fmtNumber(s.position_s, 0)} von ${fmtNumber(s.duration_s, 0)} s` : "nicht verfügbar", s.error || "", true),
         tile("Warninstanzen (Test)", String(s.alerts ?? 0), s.outbox ? `Outbox: ${s.outbox.pending} offen, ${s.outbox.delivered} übergeben` : "", true),
         tile("Ziel", s.target || "simulierter Bot (intern)", s.synthetic === false ? "Aufzeichnung" : s.synthetic ? "synthetische Testdaten" : "", true)),
-        isAdmin() ? h("div", { class: "row" },
+        isAdmin() ? h("div", { class: "row actions" },
           h("button", { type: "button", text: "Lauf abbrechen", disabled: s.state !== "running", onclick: async () => { await api("/api/ui/replay/stop", { method: "POST", body: {} }); load(); } }),
           h("button", { type: "button", class: "danger", text: "Test-Datenbestand leeren", onclick: async () => { await api("/api/ui/replay/reset", { method: "POST", body: {} }); load(); } })) : null);
       setChildren(list, table([
@@ -844,6 +1034,14 @@ const SETTING_LABELS = {
   "ui.map_tile_url": "Kartenkacheln hell (…/{z}/{x}/{y}.png, leer = nur Umrisse)", "ui.map_tile_url_dark": "Kartenkacheln dunkel (leer = wie hell)",
 };
 
+const secretState = (set) => (set ? chip("good", "gesetzt") : chip("unknown", "nicht gesetzt"));
+// Values that only the configuration file can change, under the names they have in that file.
+function fixedSettings(fixed) {
+  const dl = h("dl", { class: "kv" });
+  for (const key of Object.keys(fixed)) add(dl, h("dt", {}, h("code", { text: key })), h("dd", { text: String(fixed[key]) }));
+  return dl;
+}
+
 async function pageSettings(view) {
   let data;
   try { data = await api("/api/ui/settings"); } catch (error) { add(view, errorNote(error)); return; }
@@ -853,7 +1051,7 @@ async function pageSettings(view) {
   const form = h("form", { onsubmit: save });
   for (const prefix in groups) {
     const card = h("div", { class: "card" }, h("h2", { text: groups[prefix] }));
-    const grid = h("div", { class: "kv" });
+    const grid = h("div", { class: "kv form" });
     for (const key of Object.keys(data.values).filter((k) => k.startsWith(prefix + "."))) {
       const value = data.values[key];
       let input;
@@ -868,8 +1066,13 @@ async function pageSettings(view) {
     card.appendChild(grid);
     form.appendChild(card);
   }
-  add(form, h("p", { class: "note warn", text: "* Änderung startet den Decoder neu bzw. stimmt ihn um: der Empfang ist für einige Sekunden unterbrochen." }),
-    data.editable ? h("button", { type: "submit", class: "primary", text: "Speichern" }) : h("p", { class: "note", text: "Nur Administratoren können Einstellungen ändern." }), message);
+  // Stays in reach at the lower edge while the long form is on screen.
+  add(form, h("div", { class: "savebar" },
+    data.editable ? h("button", { type: "submit", class: "primary", text: "Speichern" }) : null,
+    h("span", { class: "muted", text: data.editable
+      ? "* Änderung startet den Decoder neu bzw. stimmt ihn um: der Empfang ist für einige Sekunden unterbrochen."
+      : "Nur Administratoren können Einstellungen ändern." }),
+    message));
 
   async function save(event) {
     event.preventDefault();
@@ -899,10 +1102,10 @@ async function pageSettings(view) {
   const action = h("p", { class: "note", role: "status" });
   add(view, h("h1", { text: "Einstellungen" }), form,
     h("div", { class: "card" }, h("h2", { text: "Zugangsdaten (nur Status, nie der Wert)" }), kv([
-      ["Bot-Token", data.secrets.bot_token ? "gesetzt" : "nicht gesetzt"], ["Admin-Passwort", data.secrets.admin_password ? "gesetzt" : "nicht gesetzt"],
-      ["Lese-Passwort", data.secrets.viewer_password ? "gesetzt" : "nicht gesetzt"]]),
+      ["Bot-Token", secretState(data.secrets.bot_token)], ["Admin-Passwort", secretState(data.secrets.admin_password)],
+      ["Lese-Passwort", secretState(data.secrets.viewer_password)]]),
       h("p", { class: "muted", text: "Secrets werden als Dateien bereitgestellt (siehe Betriebshandbuch) und erscheinen weder hier noch in Logs oder Exporten." })),
-    h("div", { class: "card" }, h("h2", { text: "Nur per Konfigurationsdatei" }), kv(Object.keys(data.fixed).map((k) => [k, String(data.fixed[k])]))),
+    h("div", { class: "card" }, h("h2", { text: "Nur per Konfigurationsdatei" }), fixedSettings(data.fixed)),
     h("div", { class: "card" }, h("h2", { text: "Aktionen" }), h("div", { class: "row" },
       isAdmin() ? h("button", { type: "button", text: "Bot-Verbindung testen", onclick: async () => { try { const r = await api("/api/ui/bot/test", { method: "POST", body: {} }); action.textContent = `${r.ok ? "OK" : "Fehlgeschlagen"}: ${r.detail}`; } catch (error) { action.textContent = error.message; } } }) : null,
       isAdmin() ? h("button", { type: "button", class: "danger", text: "Decoder neu starten", onclick: async () => { if (!confirm("Der Empfang wird kurz unterbrochen. Decoder neu starten?")) return; try { const r = await api("/api/ui/decoder/restart", { method: "POST", body: {} }); action.textContent = r.detail; } catch (error) { action.textContent = error.message; } } }) : null,
@@ -921,6 +1124,8 @@ async function pageSettings(view) {
 // ---------------------------------------------------------------- routing
 
 const routes = { dashboard: pageDashboard, rf: pageRf, alerts: pageAlerts, events: pageEvents, delivery: pageDelivery, aux: pageAux, test: pageTest, tools: pageTools, settings: pageSettings };
+
+let lastPage = null;
 
 function clearView() {
   for (const fn of state.cleanup.splice(0)) { try { fn(); } catch (_e) { /* ignore */ } }
@@ -946,7 +1151,15 @@ async function route() {
   const view = clearView();
   const parts = (location.hash || "#/dashboard").slice(2).split("/");
   const name = routes[parts[0]] ? parts[0] : "dashboard";
-  for (const link of document.querySelectorAll("#nav a")) link.classList.toggle("on", link.getAttribute("href") === `#/${name}`);
+  for (const link of document.querySelectorAll("#nav a")) {
+    const on = link.getAttribute("href") === `#/${name}`;
+    link.classList.toggle("on", on);
+    // On a narrow screen the tabs scroll sideways: keep the current one in sight.
+    if (on && link.scrollIntoView) link.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  // A new page starts at its top; a refresh of the same page keeps the position.
+  const page = parts.join("/");
+  if (page !== lastPage) { lastPage = page; window.scrollTo(0, 0); }
   // The data set switch only concerns stored warnings. These pages always show the live receiver.
   const liveOnly = ["dashboard", "rf", "tools", "settings"].includes(name);
   document.getElementById("test-banner").hidden = state.ns !== "test" || liveOnly;
@@ -970,6 +1183,8 @@ async function boot() {
   role.textContent = state.session.role ? (state.session.role === "admin" ? "Administrator" : "Nur lesen") : "";
   document.getElementById("logout").hidden = !state.session.logged_in;
   document.getElementById("nav").hidden = !state.session.role;
+  watchHealth(!!state.session.role);
+  if (state.session.role) pollHealth();
   await route();
 }
 

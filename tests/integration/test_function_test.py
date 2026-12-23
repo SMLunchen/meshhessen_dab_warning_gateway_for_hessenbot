@@ -68,6 +68,15 @@ def test_function_test_is_marked_but_signalled_facts_and_hand_over_stay(bench):
     assert [r["state"] for r in bench.db.query("SELECT state FROM outbox")] == ["pending", "pending"]
 
 
+def test_a_running_function_test_is_told_apart_from_a_running_alert(tmp_path, contracts):
+    """The overview says "function test running" instead of "alert active" every five minutes."""
+    for alert, expected in ((FUNCTION_TEST, True), (ALERT, False)):
+        bench = Bench(tmp_path / str(expected), contracts)
+        bench.run(one_test_alert(scenario(), alert=alert), until=14.0)  # in the Sustain phase
+        assert [a["function_test"] for a in bench.pipeline.status()["open_alerts"]] == [expected]
+        bench.close()
+
+
 def test_an_ordinary_alert_is_not_marked(bench):
     bench.run(one_test_alert(scenario(), alert=ALERT))
     assert "function_test" not in bench.instances()[0]["flags"]

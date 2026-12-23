@@ -6,6 +6,7 @@
 //
 // Loads the page, logs in, clicks every tab like a user, starts a replay, opens a warning,
 // checks a narrow and a dark rendering, and writes screenshots plus report.json.
+// To look at the interface with real reception data, see tools/ui_preview.mjs.
 // Exit code 1 when a script error occurred, a page shows an error, a tab did not switch,
 // content of two pages got mixed, or the page scrolls sideways.
 //
@@ -112,6 +113,9 @@ report.loginStatus = await evaluate(`fetch('/api/ui/login', {method:'POST', head
 await send("Page.navigate", { url: base + "/" });
 await sleep(2000);
 
+// The state of the receiver next to the page title, on every page.
+report.health = await evaluate(`(() => { const e = document.getElementById('health'); return { hidden: e.hidden, text: e.textContent }; })()`);
+
 const tabs = ["dashboard", "rf", "alerts", "events", "delivery", "aux", "test", "tools", "settings"];
 for (const [index, tab] of tabs.entries()) {
   // A real click on the tab link, like a user.
@@ -185,6 +189,18 @@ await evaluate(`document.querySelector('#nav a[href="#/dashboard"]').click()`);
 await sleep(2000);
 report.mobileDashboard = await describe();
 await shot("13-mobile-dashboard");
+// Narrow list of warnings (test data from above): the tabs stay on one line and the table
+// turns into a list of entries instead of pushing the page sideways.
+await evaluate(`document.querySelector('#nav a[href="#/alerts"]').click()`);
+await sleep(2000);
+await evaluate(`document.getElementById('filter-category').value = 'all'`);
+await clickAt("#view form button[type=submit]", 0.5, 0.5);
+await sleep(1800);
+report.mobileAlerts = await describe();
+report.mobileLayout = await evaluate(`(() => { const cell = document.querySelector('#view tbody td[data-label]');
+  return { navHeight: document.getElementById('nav').offsetHeight, cell: cell ? getComputedStyle(cell).display : null,
+    label: cell ? getComputedStyle(cell, '::before').content : null }; })()`);
+await shot("13b-mobile-alerts");
 // Dark mode.
 await send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
 await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
@@ -218,7 +234,7 @@ for (const [index, r] of report.mapClicks.entries()) {
 if (report.mapClicks.length === 2 && report.mapClicks[0].areaTitle === report.mapClicks[1].areaTitle) {
   failures.push(`two clicks at different places gave the same place: ${report.mapClicks[0].areaTitle}`);
 }
-for (const name of ["placeSearch", "rapidClicks", "testAlerts", "alertDetail", "testPage", "mobileDashboard"]) {
+for (const name of ["placeSearch", "rapidClicks", "testAlerts", "alertDetail", "testPage", "mobileDashboard", "mobileAlerts"]) {
   const r = report[name];
   if (r.h1.length !== 1) failures.push(`${name}: ${r.h1.length} headings (${r.h1.join(" | ")})`);
   if (r.errors.length) failures.push(`${name}: ${r.errors.join("; ")}`);
@@ -228,6 +244,10 @@ const ft = report.functionTest;
 if (ft.default !== 0 || !ft.hiddenNote) failures.push(`function test is not hidden by default (${ft.default} rows, note ${ft.hiddenNote})`);
 if (ft.test !== 1 || ft.function_test !== 1 || ft.all !== 1) failures.push(`function test missing under test/function_test/all: ${JSON.stringify(ft)}`);
 if (ft.live !== 0) failures.push(`function test is listed under "Live-Signalisierung" (${ft.live} rows)`);
+if (report.health.hidden || !report.health.text) failures.push(`no receiver state in the page header (${JSON.stringify(report.health)})`);
+const ml = report.mobileLayout;
+if (ml.navHeight > 60) failures.push(`narrow screen: the tabs take ${ml.navHeight}px (wrapped onto several lines)`);
+if (ml.cell !== "grid" || !ml.label || ml.label === "none") failures.push(`narrow screen: table rows are not shown as labelled entries (${JSON.stringify(ml)})`);
 if (!report.testBanner) failures.push("test namespace banner is not shown");
 if (!report.alertDetail.hash.startsWith("#/alerts/")) failures.push("clicking a warning did not open its detail page");
 if (report.rf.svgs < 4) failures.push(`RF page shows ${report.rf.svgs} charts`);

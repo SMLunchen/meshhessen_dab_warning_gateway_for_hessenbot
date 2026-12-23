@@ -11,11 +11,21 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">
-    <strong>MeshHessen DAB+ Warning Gateway</strong>
-    <span id="gateway-id" class="muted"></span>
-  </div>
+  <a class="brand" href="#/dashboard">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+      <rect class="logo-bg" width="32" height="32" rx="8"/>
+      <circle class="logo-fg" cx="16" cy="12.5" r="2.3"/>
+      <path class="logo-line" d="M16 15.5 12.4 25.5M16 15.5l3.6 10M13.7 22h4.6"/>
+      <path class="logo-line" d="M11.4 16.6a6.4 6.4 0 0 1 0-8.2M20.6 8.4a6.4 6.4 0 0 1 0 8.2"/>
+      <path class="logo-line" d="M8.1 19.4a10.8 10.8 0 0 1 0-13.8M23.9 5.6a10.8 10.8 0 0 1 0 13.8"/>
+    </svg>
+    <span class="brand-text">
+      <strong>MeshHessen DAB+ Warning Gateway</strong>
+      <span id="gateway-id" class="muted"></span>
+    </span>
+  </a>
   <div class="top-right">
+    <a id="health" class="health state unknown" href="#/dashboard" hidden></a>
     <div class="segmented" role="group" aria-label="Datenbestand">
       <button type="button" id="ns-live" class="seg on" aria-pressed="true">Live</button>
       <button type="button" id="ns-test" class="seg" aria-pressed="false">Test / Replay</button>

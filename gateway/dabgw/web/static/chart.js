@@ -21,12 +21,14 @@ function svgEl(name, attrs, parent) {
   return node;
 }
 
-function niceTicks(min, max, count) {
+function niceTicks(min, max, count, minStep) {
   if (!(max > min)) { max = min + 1; }
   const raw = (max - min) / Math.max(1, count);
   const mag = Math.pow(10, Math.floor(Math.log10(raw)));
   const norm = raw / mag;
-  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+  // A measure shown without decimals must not get ticks between whole numbers:
+  // two of them would carry the same label.
+  const step = Math.max(minStep || 0, (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag);
   const start = Math.floor(min / step) * step;
   const ticks = [];
   for (let v = start; v <= max + step * 0.5; v += step) ticks.push(Math.round(v / step) * step);
@@ -66,6 +68,24 @@ function widthOf(container) {
   return Math.max(300, Math.round(container.clientWidth || 720));
 }
 
+// A gap in time or a missing value breaks the line instead of being bridged.
+function segmentsOf(points, key) {
+  if (!points.length) return [];
+  const span = points[points.length - 1].ts - points[0].ts;
+  const stepGuess = points.length > 1 ? span / (points.length - 1) : 1;
+  const segments = [];
+  let current = [];
+  let prevTs = null;
+  for (const p of points) {
+    const v = p[key];
+    const broken = v === null || v === undefined || (prevTs !== null && p.ts - prevTs > stepGuess * 3 + 2);
+    if (broken && current.length) { segments.push(current); current = []; }
+    if (v !== null && v !== undefined) { current.push(p); prevTs = p.ts; }
+  }
+  if (current.length) segments.push(current);
+  return segments;
+}
+
 function lineChart(container, points, opts) {
   container.textContent = "";
   const values = points.map((p) => p[opts.key]).filter((v) => v !== null && v !== undefined);
@@ -90,7 +110,7 @@ function lineChart(container, points, opts) {
   if (opts.reference) { lo = Math.min(lo, opts.reference.value); hi = Math.max(hi, opts.reference.value); }
   if (opts.zeroBased) lo = Math.min(0, lo);
   if (hi === lo) { hi += 1; lo -= opts.zeroBased ? 0 : 1; }
-  const ticks = niceTicks(lo, hi, 4);
+  const ticks = niceTicks(lo, hi, 4, Math.pow(10, -(opts.digits || 0)));
   lo = ticks[0]; hi = ticks[ticks.length - 1];
   const t0 = points[0].ts, t1 = Math.max(points[points.length - 1].ts, t0 + 1);
   const xOf = (ts) => M.l + ((ts - t0) / (t1 - t0)) * plotW;
@@ -112,18 +132,7 @@ function lineChart(container, points, opts) {
     label.textContent = opts.formatTime(ts, span);
   }
 
-  // A gap in time or a missing value breaks the line instead of being bridged.
-  const stepGuess = points.length > 1 ? (t1 - t0) / (points.length - 1) : 1;
-  const segments = [];
-  let current = [];
-  let prevTs = null;
-  for (const p of points) {
-    const v = p[opts.key];
-    const broken = v === null || v === undefined || (prevTs !== null && p.ts - prevTs > stepGuess * 3 + 2);
-    if (broken && current.length) { segments.push(current); current = []; }
-    if (v !== null && v !== undefined) { current.push(p); prevTs = p.ts; }
-  }
-  if (current.length) segments.push(current);
+  const segments = segmentsOf(points, opts.key);
 
   if (opts.bandMin && opts.bandMax) {
     for (const seg of segments) {
@@ -134,11 +143,14 @@ function lineChart(container, points, opts) {
       svgEl("polygon", { points: upper.concat(lower).join(" "), class: "c-band" }, svg);
     }
   }
+  // Named at the left inside the plot: the right margin belongs to the label of the last
+  // value, and a measure that sits on its reference would print both on top of each other.
+  let refLabel = null;
   if (opts.reference) {
     const y = yOf(opts.reference.value);
     svgEl("line", { x1: M.l, x2: W - M.r, y1: y, y2: y, class: "c-ref" }, svg);
-    const label = svgEl("text", { x: W - M.r + 4, y: y - 4, class: "c-reflabel" }, svg);
-    label.textContent = `${opts.reference.label} ${fmtNumber(opts.reference.value, opts.digits)}`;
+    refLabel = svgEl("text", { x: M.l + 6, y: y - 5, class: "c-reflabel" });
+    refLabel.textContent = `${opts.reference.label} ${fmtNumber(opts.reference.value, opts.digits)}`;
   }
   for (const seg of segments) {
     if (seg.length === 1) {
@@ -148,6 +160,7 @@ function lineChart(container, points, opts) {
     const d = seg.map((p, i) => `${i ? "L" : "M"}${xOf(p.ts).toFixed(1)},${yOf(p[opts.key]).toFixed(1)}`).join(" ");
     svgEl("path", { d, class: "c-line" }, svg);
   }
+  if (refLabel) svg.appendChild(refLabel); // above the line of the series
   // Direct label: only the last value.
   const lastSeg = segments[segments.length - 1];
   const last = lastSeg[lastSeg.length - 1];
@@ -215,6 +228,72 @@ function lineChart(container, points, opts) {
   svg.addEventListener("blur", clear);
 }
 
+/* Trend inside a figure tile: the course of the last minutes without axes. The tile states
+ * the current value in text; the line is quiet, only the last value carries the accent.
+ * Hovering gives value and time. opts: {key, title, unit, digits, zeroBased, formatTime} */
+function sparkline(container, raw, opts) {
+  container.textContent = "";
+  const W = Math.max(80, Math.round(container.clientWidth || 180)), H = 34, P = 4;
+  // One value every few pixels: second-by-second noise would only blacken the tile.
+  // Each drawn value is the mean of its stretch of time; a stretch without a value stays a gap.
+  const points = [];
+  if (raw.length) {
+    const count = Math.max(1, Math.floor(W / 4));
+    const start = raw[0].ts, width = Math.max(1, (raw[raw.length - 1].ts - start) / count);
+    let bucket = null;
+    for (const p of raw) {
+      const index = Math.min(count - 1, Math.floor((p.ts - start) / width)); // the last value joins the last stretch
+      if (!bucket || bucket.index !== index) { bucket = { index, ts: start + (index + 0.5) * width, sum: 0, n: 0 }; points.push(bucket); }
+      if (p[opts.key] !== null && p[opts.key] !== undefined) { bucket.sum += p[opts.key]; bucket.n += 1; }
+    }
+    for (const b of points) b[opts.key] = b.n ? b.sum / b.n : null;
+  }
+  const measured = points.filter((p) => p[opts.key] !== null);
+  if (measured.length < 2) return;
+  const values = measured.map((p) => p[opts.key]);
+  let lo = Math.min(...values), hi = Math.max(...values);
+  if (opts.zeroBased) lo = Math.min(0, lo);
+  if (hi === lo) { hi += 1; lo -= opts.zeroBased ? 0 : 1; }
+  const t0 = points[0].ts, t1 = Math.max(points[points.length - 1].ts, t0 + 1);
+  const xOf = (ts) => P + ((ts - t0) / (t1 - t0)) * (W - 2 * P);
+  const yOf = (v) => P + (1 - (v - lo) / (hi - lo)) * (H - 2 * P);
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img",
+    "aria-label": `${opts.title}: Verlauf der letzten Minuten, zwischen ${fmtNumber(Math.min(...values), opts.digits)} und ${fmtNumber(Math.max(...values), opts.digits)}${opts.unit ? " " + opts.unit : ""}. Werte unter RF-Analyse.`,
+  }, container);
+  for (const seg of segmentsOf(points, opts.key)) {
+    if (seg.length < 2) continue;
+    const d = seg.map((p, i) => `${i ? "L" : "M"}${xOf(p.ts).toFixed(1)},${yOf(p[opts.key]).toFixed(1)}`).join(" ");
+    svgEl("path", { d, class: "s-line" }, svg);
+  }
+  const last = measured[measured.length - 1];
+  const dot = svgEl("circle", { cx: xOf(last.ts), cy: yOf(last[opts.key]), r: 3.5, class: "s-dot" }, svg);
+  const hit = svgEl("rect", { x: 0, y: 0, width: W, height: H, fill: "transparent" }, svg);
+  hit.addEventListener("pointermove", (event) => {
+    const box = svg.getBoundingClientRect();
+    const ts = t0 + (((event.clientX - box.left) / box.width) * W - P) / (W - 2 * P) * (t1 - t0);
+    let p = measured[0];
+    for (const candidate of measured) if (Math.abs(candidate.ts - ts) < Math.abs(p.ts - ts)) p = candidate;
+    dot.setAttribute("cx", xOf(p.ts)); dot.setAttribute("cy", yOf(p[opts.key]));
+    showTooltip(event.clientX, event.clientY, (tip) => {
+      const value = document.createElement("b");
+      value.textContent = `${fmtNumber(p[opts.key], opts.digits)}${opts.unit ? " " + opts.unit : ""}`;
+      tip.appendChild(value);
+      const name = document.createElement("div");
+      name.textContent = opts.title;
+      tip.appendChild(name);
+      const when = document.createElement("div");
+      when.className = "t-time";
+      when.textContent = opts.formatTime(p.ts, 0);
+      tip.appendChild(when);
+    });
+  });
+  hit.addEventListener("pointerleave", () => {
+    dot.setAttribute("cx", xOf(last.ts)); dot.setAttribute("cy", yOf(last[opts.key]));
+    hideTooltip();
+  });
+}
+
 /* Lock state over time: a thin segmented strip. State is given by position and
  * by the legend text, colour is the additional cue. */
 function lockStrip(container, points, formatTime) {
@@ -256,5 +335,5 @@ function lockStrip(container, points, formatTime) {
   }
 }
 
-window.DabCharts = { lineChart, lockStrip, fmtNumber, hideTooltip };
+window.DabCharts = { lineChart, lockStrip, fmtNumber, hideTooltip, sparkline };
 })();

@@ -128,9 +128,9 @@ openssl x509 -req -in bot.csr -CA local-ca.pem -CAkey ca.key -CAcreateserial -da
 `config/local-ca.pem` und `bot.ca_file = "/config/local-ca.pem"` wird gesetzt. `ca.key`
 gehört nicht auf den Pi.
 
-Prüfen: Oberfläche → Einstellungen → „Bot-Verbindung testen“. Die Kachel „Hessenbot-API“
-in der Übersicht zeigt, wie verbunden wird (TLS, HTTP gleiches Gerät, HTTP ausdrücklich
-erlaubt). Vom Bot-Rechner aus prüft `tools/check_bot_ingest.py` die Ingest-API selbst.
+Prüfen: Oberfläche → Einstellungen → „Bot-Verbindung testen“. Die Zeile „Hessenbot-API“
+in der Übersicht (Gruppe „Weitergabe“) zeigt, wie verbunden wird (TLS, HTTP gleiches Gerät,
+HTTP ausdrücklich erlaubt). Vom Bot-Rechner aus prüft `tools/check_bot_ingest.py` die Ingest-API selbst.
 
 **Oberfläche:** Standard ist `127.0.0.1:8080` (nur am Pi erreichbar, z. B. per SSH-Tunnel).
 Für Zugriff aus dem lokalen Netz `GATEWAY_UI_BIND` auf die LAN-Adresse des Pi setzen. Den
@@ -145,8 +145,10 @@ docker compose logs -f decoder          # "starting: channel=5C ..." und kein "N
 curl -s http://127.0.0.1:8080/healthz   # status ok, receiver_state receiving, asa_state monitoring
 ```
 
-In der Oberfläche (Übersicht) müssen nach etwa einer Minute stehen: *Decoder erreichbar*,
-*gültiger FIC*, *Kein Alarm signalisiert* mit Heartbeat-Alter, Ensemble-ID und Label.
+In der Oberfläche (Übersicht) muss nach etwa einer Minute oben *Empfang in Ordnung – kein
+Alarm signalisiert* stehen (derselbe Zustand steht auf jeder Seite in der Kopfzeile), in der
+Gruppe „Empfang“ darunter *Decoder erreichbar*, *gültiger FIC* und *Kein Alarm signalisiert*
+mit Heartbeat-Alter, weiter unten Ensemble-ID und Label.
 Steht dort *Kein FIG 0/15 im Ensemble*, sendet der eingestellte Kanal keine
 EWS-Signalisierung.
 
@@ -184,8 +186,10 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
   „Test / Live“: Voreinstellung „ohne ASA-Funktionstest“; unter „Test“ und „nur
   ASA-Funktionstest“ erscheint er, unter „Live-Signalisierung“ nicht), von seinen Aufzeichnungen bleiben nur die letzten drei
   (`recording.function_test_keep`), und seine Einträge werden nach sieben Tagen gelöscht,
-  auch wenn sie nie zugestellt wurden (`retention.function_test_days`). Die Kachel
-  „ASA-Funktionstest“ in der Übersicht ist ein bequemes Lebenszeichen: Liegt der letzte
+  auch wenn sie nie zugestellt wurden (`retention.function_test_days`). Solange ein
+  solcher Testalarm läuft, steht in der Übersicht und in der Kopfzeile „ASA-Funktionstest
+  läuft“ statt „ASA-Signalisierung aktiv“. Die Zeile
+  „ASA-Funktionstest“ in der Übersicht (Gruppe „Alarme“) ist ein bequemes Lebenszeichen: Liegt der letzte
   Testalarm deutlich länger als fünf Minuten zurück, stimmt etwas am Empfang nicht. Wer die
   Kennzeichnung nicht will: `asa.function_test_codes = []`.
 - **Abgelehnte Ereignisse:** Was der Bot endgültig ablehnt oder was lokal ungültig ist,

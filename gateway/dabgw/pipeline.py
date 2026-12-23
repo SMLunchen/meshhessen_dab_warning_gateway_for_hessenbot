@@ -428,7 +428,11 @@ class Pipeline:
             "decoder_version": self._decoder_version(),
             "monitored_service": hex_id(self.monitored_service(), 4),
             "open_alerts": [
-                {"alert_id": s.alert_id, "scope": s.scope, "phase": s.phase, "state": s.state}
+                {
+                    "alert_id": s.alert_id, "scope": s.scope, "phase": s.phase, "state": s.state,
+                    # lets the interface say "function test running" instead of "alert active"
+                    "function_test": FLAG_FUNCTION_TEST in s.flags,
+                }
                 for s in self.lifecycle.active_instances()
             ],
             "tracker": vars(self.tracker.stats),
