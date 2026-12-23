@@ -131,6 +131,17 @@ Offen aus diesem Lauf:
 20. **Abnahmewerte sind Engineering-Ziele.** Schwellen wie `asa.confirmations = 2`,
     `resume_window_s = 300`, Text-Wartezeiten und die Watchdog-Grenzen sind begründete
     Startwerte, nicht am Signal kalibriert.
+21. **Live-Signal noch nicht am Antennensignal gesehen.** Spektrum, Impulsantwort und
+    Phasenlage sind gegen den echten Decoder (welle-cli aus dem gepinnten Commit) geprüft,
+    aber mit einem erzeugten Testsignal aus einer Datei (`tools/dab_test_signal.py`): fünf
+    Wege mit bekannten Laufzeiten und Pegeln, bekanntes Rauschen, ein Markierungsträger. Die
+    Laufzeitunterschiede kamen auf 0,1 km genau heraus, die Pegel auf etwa 1 dB, die
+    Frequenzrichtung stimmt. Offen ist der Weg über den Stick (`rtl_tcp`): Dort hält
+    welle-cli die Abtastwerte für das Spektrum in einem kleinen Puffer, der nur beim Abholen
+    nachgefüllt wird; das Spektrum ist dadurch ein bis zwei Abfragen alt. Die
+    Senderkennungen (TII) enthält das Testsignal nicht. Der Schwellwert, ab dem eine Spitze
+    als Weg zählt (9 dB über dem Rauschen der Messung, höchstens 24 dB unter dem stärksten),
+    ist ein Startwert.
 
 ## Empfohlene Reihenfolge
 

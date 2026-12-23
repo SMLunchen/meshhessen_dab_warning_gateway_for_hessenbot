@@ -1,0 +1,107 @@
+"""Live picture of the signal: what is made of the raw arrays of the decoder.
+
+The formats are those of welle-cli (``webradiointerface.cpp`` of the pinned commit): raw
+float32 arrays, the spectrum as linear magnitudes with the lowest frequency first, the
+impulse response as ``10*log10`` of the correlation amplitude per sample, the constellation
+as phases in degrees.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import struct
+
+from dabgw import signalview as sv
+
+
+def block_spectrum(rng: random.Random, above_noise_db: float) -> list[float]:
+    """Magnitudes of a DAB block that stands ``above_noise_db`` over noise, noise-like bins."""
+    inside = 10 ** (above_noise_db / 10)
+    return [
+        math.sqrt((inside if 0 < abs(i - 1024) <= 768 else 1.0) * rng.expovariate(1.0))
+        for i in range(sv.T_U)
+    ]
+
+
+def test_float_arrays_are_decoded_and_anything_else_is_refused():
+    assert sv.floats(struct.pack("<3f", 1.0, 2.0, 3.0)) == [1.0, 2.0, 3.0]
+    assert sv.floats(struct.pack("<3f", 1.0, 2.0, 3.0), expected=4) is None
+    assert sv.floats(b"") is None and sv.floats(None) is None
+    assert sv.floats(b"Could not understand request.\r\n"[:30]) is None  # not a multiple of four bytes
+
+
+def test_spectrum_is_given_against_the_level_inside_the_block():
+    result = sv.spectrum(block_spectrum(random.Random(7), 20.0))
+    levels = result["db"]
+    assert len(levels) == sv.SPECTRUM_BINS and result["span_hz"] == 2_048_000 and result["block_hz"] == 1_536_000
+    inside = levels[80:250] + levels[262:432]  # well inside the block on both sides of the centre
+    assert abs(sum(inside) / len(inside)) < 1.0  # the block is the 0 dB reference
+    assert abs(result["floor_db"] + 20.0) < 1.5  # and the noise next to it lies 20 dB below
+    # Lowest frequency first: the left edge is noise, the first quarter is already block.
+    assert sum(levels[:40]) / 40 < -15 and sum(levels[100:140]) / 40 > -3
+
+
+def test_a_spectrum_without_a_block_shows_no_step():
+    result = sv.spectrum(block_spectrum(random.Random(3), 0.0))
+    assert abs(result["floor_db"]) < 1.5
+
+
+def test_spectrum_refuses_what_is_not_one_fft():
+    assert sv.spectrum(None) is None
+    assert sv.spectrum([1.0] * 100) is None
+    assert sv.spectrum([0.0] * sv.T_U) is None  # no samples: no level to relate anything to
+    assert sv.spectrum([float("nan")] * sv.T_U) is None
+
+
+def impulse_response(rng: random.Random, paths: dict[int, float], floor: float = -30.0) -> list[float]:
+    """As welle-cli sends it: 10*log10 of the correlation amplitude, noise around ``floor``."""
+    values = [floor + rng.gauss(0.0, 1.0) for _ in range(sv.T_U)]
+    for index, level in paths.items():
+        values[index % sv.T_U] = level
+    return values
+
+
+def test_impulse_response_names_the_paths_by_distance_and_level():
+    # Strongest path, an earlier weaker one 50 samples before it, an echo 200 samples after it.
+    result = sv.impulse(impulse_response(random.Random(5), {600: 0.0, 550: -4.0, 800: -2.5}))
+    paths = result["paths"]
+    assert [p["delay_km"] for p in paths] == [-7.3, 0.0, 29.3]  # 146.4 m per sample
+    assert [p["db"] for p in paths] == [-8.0, 0.0, -5.0]  # amplitude ratios become level ratios
+    assert paths[2]["delay_us"] == 97.7
+    assert result["guard_km"] == 73.8 and result["floor_db"] < -50
+    # The curve starts 192 samples before the strongest path, two samples per value.
+    assert result["start_km"] == -28.11 and len(result["db"]) == 512
+    assert result["db"][96] == 0.0 and max(result["db"]) == 0.0
+
+
+def test_side_lobes_next_to_a_path_are_not_paths():
+    result = sv.impulse(impulse_response(random.Random(9), {600: 0.0, 602: -6.5, 598: -6.5, 605: -10.0}))
+    assert [p["delay_km"] for p in result["paths"]] == [0.0]
+
+
+def test_impulse_response_wraps_around_the_end_of_the_array():
+    result = sv.impulse(impulse_response(random.Random(2), {2040: 0.0, 2040 + 100: -3.0}))
+    assert [p["delay_km"] for p in result["paths"]] == [0.0, 14.6]
+
+
+def test_impulse_response_without_a_frame_is_refused():
+    assert sv.impulse(None) is None and sv.impulse([0.0] * 10) is None
+    assert sv.impulse([float("-inf")] * sv.T_U) is None  # log10(0): nothing correlated yet
+
+
+def test_constellation_scatter_is_measured_against_the_four_ideal_steps():
+    rng = random.Random(11)
+    clean = sv.constellation([rng.choice([45.0, 135.0, -135.0, -45.0]) for _ in range(1200)])
+    assert clean["rms_deg"] == 0.0 and len(clean["deg"]) == 1200 and clean["per_symbol"] == 16
+    noisy = sv.constellation([rng.choice([45.0, 135.0, -135.0, -45.0]) + rng.gauss(0.0, 8.0) for _ in range(1200)])
+    assert 7.0 < noisy["rms_deg"] < 9.0
+    noise = sv.constellation([rng.uniform(-180.0, 180.0) for _ in range(1200)])
+    assert abs(noise["rms_deg"] - noise["noise_rms_deg"]) < 1.5  # no signal: as scattered as it gets
+
+
+def test_constellation_refuses_what_is_not_phases():
+    assert sv.constellation(None) is None and sv.constellation([]) is None
+    assert sv.constellation([float("nan")] * 1200) is None
+    assert sv.constellation([1000.0] * 1200) is None
+    assert sv.constellation([45.0] * 100_000) is None

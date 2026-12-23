@@ -2,7 +2,8 @@
 
 The fake backend speaks the HTTP interface of welle-cli's web server mode as
 read from its source: an endless ``/fic`` stream of 32 byte FIBs, ``/mux.json``,
-``/mp3/<SId>`` and ``POST /restart``. Reception from a real RTL-SDR is not
+``/mp3/<SId>`` and ``POST /restart``, and the raw float arrays ``/spectrum``,
+``/impulseresponse`` and ``/constellation``. Reception from a real RTL-SDR is not
 covered by this test and stays an open acceptance item.
 """
 
@@ -10,6 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import random
+import struct
 import time
 
 import httpx
@@ -55,6 +59,8 @@ class FakeWelle:
         self.fic_readers = 0
         self.audio_readers = 0
         self.alive = True
+        self.plots: dict[str, bytes] = {"/spectrum": b"", "/impulseresponse": b"", "/constellation": b""}
+        self.plot_requests = 0
 
     def set_label(self, label: str) -> None:
         self.label, self.label_time = label, self.label_time + 1
@@ -106,6 +112,11 @@ class FakeWelle:
         if path == "/restart" and request.method == "POST":
             self.restarts += 1
             return httpx.Response(200, text="Restarting...")
+        if path in self.plots:
+            self.plot_requests += 1
+            payload = self.plots[path]
+            # As welle-cli does it: a snapshot it does not have is "not understood".
+            return httpx.Response(200, content=payload) if payload else httpx.Response(404, text="Could not understand request.\r\n")
         return httpx.Response(404)
 
 
@@ -299,3 +310,44 @@ async def test_reception_settings_go_to_the_supervisor_control_file(rig, tmp_pat
     assert control["channel"] == "11D" and control["gain"] == 20 and control["written_by"] == "admin"
     assert pipeline.channel == "11D" and pipeline.source.frequency_hz == 222_064_000
     assert "retune" in [r["kind"] for r in db.query("SELECT kind FROM decoder_events")]
+
+
+def float_array(values) -> bytes:
+    values = list(values)
+    return struct.pack(f"<{len(values)}f", *values)
+
+
+async def test_signal_picture_is_read_on_request_without_touching_reception(rig, monkeypatch):
+    """Spectrum, impulse response and constellation for the interface (diagnostics only)."""
+    pipeline, fake, adapter, db, cfg = rig
+    await until(lambda: pipeline.status()["rf_locked"])
+    rng = random.Random(4)
+    fake.plots["/spectrum"] = float_array(
+        math.sqrt((100.0 if 0 < abs(i - 1024) <= 768 else 1.0) * rng.expovariate(1.0)) for i in range(2048)
+    )
+    fake.plots["/impulseresponse"] = float_array(0.0 if i == 500 else -3.0 if i == 600 else -30.0 for i in range(2048))
+    # The constellation is missing (welle-cli answers 404 until a frame was decoded).
+
+    first = await adapter.signal_snapshot()
+    assert first["available"] and first["sample_rate_hz"] == 2_048_000
+    assert len(first["spectrum"]["db"]) == 512 and -22 < first["spectrum"]["floor_db"] < -18
+    assert [p["delay_km"] for p in first["impulse"]["paths"]] == [0.0, 14.6]
+    assert first["constellation"] is None
+    assert first["tii"] == [{"comb": 3, "pattern": 12, "delay_km": 1.2, "error": 0.1}]
+
+    # However many viewers ask at once: one round of three requests to the decoder.
+    again = await asyncio.gather(*(adapter.signal_snapshot() for _ in range(6)))
+    assert all(snapshot is first for snapshot in again)
+    assert adapter.signal_rounds == 1 and fake.plot_requests == 3
+
+    monkeypatch.setattr(welle, "SIGNAL_MIN_INTERVAL_S", 0.0)
+    fake.plots["/constellation"] = float_array(rng.choice([45.0, 135.0, -135.0, -45.0]) for _ in range(1200))
+    second = await adapter.signal_snapshot()
+    assert second["constellation"]["rms_deg"] == 0.0 and len(second["constellation"]["deg"]) == 1200
+
+    # Nothing usable at all, or garbage instead of an array: said so, and reception goes on.
+    fake.plots = {"/spectrum": b"abc", "/impulseresponse": b"", "/constellation": float_array([float("nan")] * 1200)}
+    third = await adapter.signal_snapshot()
+    assert third["available"] is False and "reason" in third
+    status = pipeline.status()
+    assert status["rf_locked"] and status["backend_error"] is None and fake.fic_readers == 1

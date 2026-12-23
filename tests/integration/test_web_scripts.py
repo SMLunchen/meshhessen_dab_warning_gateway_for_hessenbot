@@ -57,7 +57,7 @@ def page_scripts() -> list[Path]:
 
 def test_page_references_existing_scripts_in_dependency_order():
     scripts = all_scripts()
-    assert [s.name for s in scripts] == ["leaflet.js", "chart.js", "map.js", "app.js"]
+    assert [s.name for s in scripts] == ["leaflet.js", "chart.js", "scope.js", "map.js", "app.js"]
     assert all(s.is_file() for s in scripts)
 
 
@@ -71,7 +71,7 @@ def test_scripts_load_together_in_one_global_scope():
 
 
 def test_scripts_do_not_leak_names_into_the_global_scope():
-    """Everything is wrapped in a function; only window.DabCharts and window.DabMap are exported."""
+    """Everything is wrapped in a function; only window.DabCharts, DabScope and DabMap are exported."""
     for script in page_scripts():
         code = script.read_text(encoding="utf-8")
         body = re.sub(r"/\*.*?\*/", "", code, flags=re.S).strip()

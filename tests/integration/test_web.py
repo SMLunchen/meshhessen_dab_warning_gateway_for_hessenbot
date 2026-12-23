@@ -60,7 +60,8 @@ def test_health_is_public_everything_else_needs_a_login(app_client):
     assert health.status_code == 200 and health.json()["status"] == "ok"
     assert set(health.json()) == {"status", "core_loop_age_s", "receiver_state", "asa_state", "database"}
     for path in ("/api/ui/status", "/api/ui/alerts", "/api/ui/settings", "/api/ui/outbox", "/api/ui/audit",
-                 "/api/ui/export/diagnostics", "/api/ui/rf/series", "/api/ui/events", "/api/ui/replay/fixtures"):  # fmt: skip
+                 "/api/ui/export/diagnostics", "/api/ui/rf/series", "/api/ui/rf/signal", "/api/ui/events",
+                 "/api/ui/replay/fixtures"):  # fmt: skip
         assert client.get(path).status_code == 401, path
     assert client.get("/").status_code == 200
     assert client.get("/api/ui/session").json()["role"] is None
@@ -472,6 +473,9 @@ def test_status_distinguishes_no_reception_from_no_alarm(app_client):
     assert series["range"] == "15m" and "points" in series
     csv_export = client.get("/api/ui/rf/series?range=15m&format=csv")
     assert csv_export.status_code == 200 and csv_export.text.startswith("time_utc,ts,snr_db")
+    # No decoder, no picture of the signal - said in words, not as an error.
+    signal = client.get("/api/ui/rf/signal").json()
+    assert signal["available"] is False and "Decoder" in signal["reason"]
 
 
 def test_processor_test_goes_to_the_configured_processor_only(app_client):

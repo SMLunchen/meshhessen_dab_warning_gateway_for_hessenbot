@@ -46,7 +46,7 @@ from ..fic.crc import FIB_LEN, fib_crc_ok
 from ..lifecycle import AlertState
 from ..pipeline import Pipeline
 from ..util import rfc3339_ms
-from .. import store
+from .. import signalview, store
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +55,10 @@ RESYNC_AFTER_BAD_FIBS = 8
 STALL_RESTART_AFTER_S = 60.0
 NO_SIGNAL_RESTART_AFTER_S = 600.0
 MAX_RESTARTS_PER_HOUR = 3
+# Live picture of the signal (diagnostics): however many browsers ask, the decoder is asked
+# at most this often, and a slow answer is given up on quickly.
+SIGNAL_MIN_INTERVAL_S = 0.7
+SIGNAL_TIMEOUT_S = 2.0
 
 
 class _ServiceStream:
@@ -105,6 +109,10 @@ class WelleAdapter:
         self.watchdog_state = "ok"
         self.last_watchdog_action: str | None = None
         self.suspend_recordings = False  # set while free space is low
+        self._signal: dict[str, Any] | None = None
+        self._signal_mono = 0.0
+        self._signal_lock = asyncio.Lock()
+        self.signal_rounds = 0  # how often the decoder was actually asked
 
         pipeline.lifecycle.on_open.append(self._alert_opened)
         pipeline.lifecycle.on_end.append(self._alert_ended)
@@ -475,6 +483,49 @@ class WelleAdapter:
             "audio_recordings": sum(len(s.recordings) for s in self._streams.values()),
             "mux_age_s": round(time.monotonic() - self._mux_ok_mono, 1) if self._mux_ok_mono else None,
         }
+
+    async def signal_snapshot(self) -> dict[str, Any]:
+        """Spectrum, impulse response and constellation as the decoder has them right now.
+
+        Diagnostics for the interface only: nothing of it reaches the pipeline, and no
+        failure here is a failure of reception. Requests are short, have their own tight
+        timeout and are answered from the last result while that is fresh, so an open
+        browser tab (or ten) cannot keep the decoder busy.
+        """
+        async with self._signal_lock:
+            now = time.monotonic()
+            if self._signal is not None and now - self._signal_mono < SIGNAL_MIN_INTERVAL_S:
+                return self._signal
+            if self._client is None:
+                return {"available": False, "reason": "Die Verbindung zum Decoder ist noch nicht aufgebaut."}
+            self.signal_rounds += 1
+            parts = await asyncio.gather(*(self._signal_part(name) for name in ("spectrum", "impulseresponse", "constellation")))
+            raw = dict(parts)
+            snapshot: dict[str, Any] = {
+                "available": True,
+                "at": rfc3339_ms(self.pipeline.clock.now()),
+                "sample_rate_hz": signalview.SAMPLE_RATE_HZ,
+                "spectrum": signalview.spectrum(signalview.floats(raw["spectrum"], signalview.T_U)),
+                "impulse": signalview.impulse(signalview.floats(raw["impulseresponse"], signalview.T_U)),
+                "constellation": signalview.constellation(signalview.floats(raw["constellation"])),
+                "tii": [
+                    {"comb": t.get("comb"), "pattern": t.get("pattern"), "delay_km": _number(t.get("delay_km")), "error": _number(t.get("error"))}
+                    for t in (self._mux.get("tii") or [])[:16]
+                    if isinstance(t, dict)
+                ],
+            }  # fmt: skip
+            if not any(snapshot[key] for key in ("spectrum", "impulse", "constellation")):
+                snapshot = {"available": False, "reason": "Der Decoder liefert gerade kein Signalbild (kein Empfang oder gerade gestartet)."}
+            self._signal, self._signal_mono = snapshot, time.monotonic()
+            return snapshot
+
+    async def _signal_part(self, name: str) -> tuple[str, bytes | None]:
+        assert self._client is not None
+        try:
+            response = await self._client.get(f"{self.base_url}/{name}", timeout=SIGNAL_TIMEOUT_S)
+        except (httpx.HTTPError, OSError):
+            return name, None
+        return name, response.content if response.status_code == 200 else None
 
     def services(self) -> list[dict[str, Any]]:
         """Service table as reported by the backend (diagnostics only)."""

@@ -88,6 +88,13 @@ const clickAt = async (selector, fx, fy) => {
   }
   return true;
 };
+// The pointer moved to a relative position inside an element, without a click.
+const moveAt = async (selector, fx, fy) => {
+  const at = await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null;
+    e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.left + r.width * ${fx}, y: r.top + r.height * ${fy} }; })()`);
+  if (at) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y, button: "none" });
+  return !!at;
+};
 const describe = () => evaluate(`JSON.stringify({
   hash: location.hash,
   navHidden: document.getElementById('nav').hidden,
@@ -124,6 +131,47 @@ for (const [index, tab] of tabs.entries()) {
   report[tab] = await describe();
   await shot(`${String(index + 1).padStart(2, "0")}-${tab}`);
 }
+// Live picture of the signal on the RF page. The dev stack has no decoder, so the answer of
+// the gateway to this one request is replaced by a synthetic one (a block 20 dB above noise,
+// three paths, four phase clusters). Drawing, hovering and pausing are the page's own.
+await evaluate(`(() => { const real = window.fetch; window.fetch = async (url, opts) => {
+  if (!String(url).includes('/api/ui/rf/signal')) return real(url, opts);
+  const noise = () => -Math.log(1 - Math.random());
+  const db = Array.from({ length: 512 }, (_, i) => { const khz = (i + 0.5) / 512 * 2048 - 1024;
+    return Math.round(100 * Math.log10((Math.abs(khz) <= 768 ? 1 : 0.01) * (noise() + noise() + noise() + noise()) / 4)) / 10; });
+  const cir = Array.from({ length: 512 }, () => -40 + 5 * Math.random()); cir[76] = -9; cir[96] = 0; cir[146] = -6;
+  const deg = Array.from({ length: 1200 }, () => [45, 135, -135, -45][Math.floor(Math.random() * 4)] + (Math.random() + Math.random() + Math.random() - 1.5) * 16);
+  return new Response(JSON.stringify({ available: true, at: new Date().toISOString(), sample_rate_hz: 2048000, channel: '5C', frequency_hz: 178352000,
+    spectrum: { span_hz: 2048000, block_hz: 1536000, db, floor_db: -20.1, quiet_khz: [800, 920] },
+    impulse: { start_km: -28.11, step_km: 0.2928, db: cir, floor_db: -38, guard_km: 73.8,
+      paths: [{ delay_km: -5.9, delay_us: -19.5, db: -9 }, { delay_km: 0, delay_us: 0, db: 0 }, { delay_km: 14.6, delay_us: 48.8, db: -6 }] },
+    constellation: { deg, per_symbol: 16, rms_deg: 8.2, noise_rms_deg: 26 }, tii: [{ comb: 2, pattern: 0, delay_km: 36.9, error: 0.1 }] }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } }); }; })()`);
+await evaluate(`location.hash = "#/dashboard"`);
+await sleep(800);
+await evaluate(`document.querySelector('#nav a[href="#/rf"]').click()`);
+await sleep(5000);
+report.signal = await evaluate(`(() => { const canvases = [...document.querySelectorAll('#view canvas.scope')];
+  const painted = canvases.map((c) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0;
+    for (let i = 3; i < d.length; i += 4 * 53) if (d[i]) n++; return n; });
+  return { canvases: canvases.length, painted, facts: document.querySelector('#view .signal .facts')?.textContent || '',
+    paths: document.querySelectorAll('#view .paths tbody tr').length, state: document.getElementById('signal-state')?.textContent || '' }; })()`);
+await moveAt("#view canvas.scope", 0.5, 0.25);
+await sleep(400);
+report.signal.tooltip = await evaluate(`(() => { const t = document.getElementById('tooltip'); return t.hidden ? '' : t.textContent; })()`);
+await shot("02b-rf-live");
+await moveAt("#view h1", 0.5, 0.5);
+await clickAt("#signal-toggle", 0.5, 0.5);
+await sleep(500);
+report.signal.paused = await evaluate(`document.getElementById('signal-state').textContent + '|' + document.getElementById('signal-toggle').textContent`);
+await clickAt("#signal-toggle", 0.5, 0.5);
+// The charts below share the position of the pointer: hovering one marks the same moment in
+// the others. Without a receiver only one of them has values, so only that one is checked here.
+await moveAt("#view .chart svg:has(.c-line)", 0.5, 0.5);
+await sleep(300);
+report.sharedCrosshair = await evaluate(`[...document.querySelectorAll('#view .chart svg .c-cross')].filter((e) => e.getAttribute('visibility') === 'visible').length`);
+await moveAt("#view h1", 0.5, 0.5);
+
 // Map and place search: type a place like a user, expect its name and a map.
 await evaluate(`document.querySelector('#nav a[href="#/tools"]').click()`);
 await sleep(2500);
@@ -251,6 +299,12 @@ if (ml.cell !== "grid" || !ml.label || ml.label === "none") failures.push(`narro
 if (!report.testBanner) failures.push("test namespace banner is not shown");
 if (!report.alertDetail.hash.startsWith("#/alerts/")) failures.push("clicking a warning did not open its detail page");
 if (report.rf.svgs < 4) failures.push(`RF page shows ${report.rf.svgs} charts`);
+const sig = report.signal;
+if (sig.canvases !== 3 || sig.painted.some((n) => n < 50)) failures.push(`live signal: ${sig.canvases} displays, painted ${JSON.stringify(sig.painted)}`);
+if (sig.paths !== 3 || !sig.facts.includes("dB") || !sig.state.includes("Stand")) failures.push(`live signal: figures missing (${sig.paths} paths, "${sig.facts.slice(0, 40)}", "${sig.state}")`);
+if (!sig.tooltip.includes("dB") || !sig.tooltip.includes("kHz")) failures.push(`live signal: no value under the pointer ("${sig.tooltip}")`);
+if (!sig.paused.startsWith("angehalten|fortsetzen")) failures.push(`live signal: "anhalten" did not pause (${sig.paused})`);
+if (report.sharedCrosshair < 1) failures.push("hovering a chart marks nothing");
 report.problems = problems;
 report.failures = failures;
 fs.writeFileSync(`${outDir}/report.json`, JSON.stringify(report, null, 2));

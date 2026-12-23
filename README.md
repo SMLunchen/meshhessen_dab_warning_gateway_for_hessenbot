@@ -89,6 +89,10 @@ docker compose up -d --build
   im Klartext da („Raum Kassel (Hessen)“), die Standortcodes werden automatisch übersetzt.
   Hell, dunkel und auf dem Handy benutzbar. Der Browser lädt nichts von fremden Servern;
   Kartenkacheln holt das Gateway selbst und hält sie vor.
+- **Live-Signal:** Die RF-Analyse zeigt das Empfangssignal jede Sekunde neu: Spektrum mit
+  Wasserfall, Impulsantwort mit den Empfangswegen des Gleichwellennetzes (Laufzeitunterschied
+  in km, Pegel) und die Phasenlage der Träger. Reine Diagnose direkt aus dem Decoder; der
+  Warnempfang hängt nicht daran.
 - **ASA-Funktionstest:** Der bundesweite Testalarm auf 5C (alle fünf Minuten, Test-Standort
   in Paris) wird erkannt, gekennzeichnet und in der Liste ausgeblendet; er dient als
   Lebenszeichen und verdrängt weder Aufzeichnungen noch Warteschlange echter Warnungen.
@@ -122,6 +126,7 @@ python tools/check_bot_ingest.py --url … --token … --gateway-id …   # Inge
 node tools/ui_smoke.mjs http://127.0.0.1:8080 ./ui-smoke dev-admin  # Oberfläche im Browser durchklicken
 node tools/ui_preview.mjs http://<gateway>:8080                     # Oberfläche aus dem Arbeitsstand mit den Daten eines laufenden Gateways ansehen (nur lesend)
 python tools/build_geodata.py <ordner-mit-rohdaten>                 # mitgelieferte Umrisse und Ortsliste neu erzeugen
+python tools/dab_test_signal.py <welle.io>/src/backend/phasetable.cpp out/dabtest.u8.iq   # DAB-Testsignal ohne SDR, für den echten Decoder
 ```
 
 ## Verbindung zum Hessenbot

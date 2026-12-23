@@ -6,6 +6,7 @@
 
 const { lineChart, lockStrip, fmtNumber, hideTooltip, sparkline } = window.DabCharts;
 const { areaMap } = window.DabMap;
+const { spectrumScope, impulseScope, phaseDial } = window.DabScope;
 const root = document.getElementById("view");
 const state = { ns: "live", session: null, tz: "Europe/Berlin", cleanup: [] };
 
@@ -49,6 +50,7 @@ async function api(path, options) {
     const detail = data && (data.detail || (data.errors && JSON.stringify(data.errors)));
     const error = new Error(detail || `HTTP ${response.status}`);
     error.data = data;
+    error.status = response.status;
     throw error;
   }
   return data;
@@ -96,6 +98,7 @@ const NA = "nicht verfügbar";
 const na = (value, unit, digits) =>
   value === null || value === undefined ? NA : `${fmtNumber(value, digits === undefined ? 1 : digits)}${unit ? " " + unit : ""}`;
 // Two values of one measure in one figure ("13,5 / 16 dB"); both missing is said once.
+const signed = (value, digits) => (value > 0 ? "+" : value < 0 ? "−" : "") + fmtNumber(Math.abs(value), digits);
 const naPair = (a, b, unit, digits) => (a === null || a === undefined) && (b === null || b === undefined) ? NA : `${na(a, "", digits)} / ${na(b, unit, digits)}`;
 
 // State: a shape and a word, colour comes third. "chip" is the same inside a table cell.
@@ -134,7 +137,7 @@ function kv(pairs) {
   return dl;
 }
 
-function table(allColumns, rows, onRow) {
+function table(allColumns, rows, onRow, plain) {
   // A column marked optional is left out while no row has anything to show in it.
   const cell = (c, row) => (c.render ? c.render(row) : row[c.key]);
   const blank = (content) => content === null || content === undefined || content === "";
@@ -152,7 +155,8 @@ function table(allColumns, rows, onRow) {
     body.appendChild(tr);
   }
   if (!rows.length) body.appendChild(h("tr", {}, h("td", { colspan: String(columns.length), class: "empty", text: "Keine Einträge" })));
-  return h("div", { class: "table-wrap" }, h("table", { class: "stack" }, h("thead", {}, thead), body));
+  // plain: a small table of figures that stays a table on a narrow screen as well.
+  return h("div", { class: "table-wrap" }, h("table", { class: plain ? "plain" : "stack" }, h("thead", {}, thead), body));
 }
 
 function jsonBlock(obj) { return h("pre", { text: JSON.stringify(obj, null, 2) }); }
@@ -454,6 +458,128 @@ async function pageDashboard(view) {
 
 // ---------------------------------------------------------------- RF analysis
 
+// Live picture of the signal: spectrum with waterfall, phase dial, impulse response. One
+// request per second while the page is in front; it stops by itself after a while, so a
+// forgotten tab does not keep asking the decoder for ever.
+function liveSignal(view) {
+  const INTERVAL_MS = 1000, LIMIT_MS = 5 * 60 * 1000;
+  const state_ = h("span", { class: "muted", id: "signal-state", role: "status" });
+  const toggle = h("button", { type: "button", id: "signal-toggle", text: "anhalten" });
+  const note = h("p", { class: "note" });
+  const specBox = h("div"), specFacts = h("p", { class: "facts" });
+  const dialBox = h("div", { class: "dial" }), dialFacts = h("p", { class: "facts" });
+  const cirBox = h("div"), cirFacts = h("div", { class: "paths" });
+  const body = h("div", { class: "signal", hidden: true },
+    h("div", {}, h("h3", { text: "Spektrum und Wasserfall" }), specBox,
+      h("div", { class: "ramp" }, "schwach", h("i", {}), "stark", h("span", { text: "· Wasserfall: jede Zeile eine Sekunde, oben die neueste" })), specFacts),
+    h("div", {}, h("h3", { text: "Phasenlage der Träger" }), dialBox, dialFacts),
+    h("div", { class: "span" }, h("h3", { text: "Impulsantwort: auf welchen Wegen das Signal eintrifft" }), cirBox, cirFacts));
+  const card = h("div", { class: "card" },
+    h("div", { class: "row" }, h("h2", { text: "Live-Signal" }), state_, h("span", { class: "spacer" }),
+      h("a", { href: "/api/ui/rf/signal", download: "signal.json", text: "Momentaufnahme (JSON)" }), toggle),
+    note, body);
+
+  let scopes = null, running = true, busy = false, since = Date.now(), timer = null, idle = 0;
+  // A path counts once it shows in three of the last five pictures: single pictures are
+  // noisy, and a list that changes every second makes the page jump.
+  const recent = [];
+  function steadyPaths(paths) {
+    recent.unshift(paths);
+    if (recent.length > 5) recent.length = 5;
+    const groups = [];
+    for (const list of recent) {
+      for (const p of list) {
+        let group = groups.find((g) => Math.abs(g.delay_km - p.delay_km) <= 0.3);
+        if (!group) groups.push(group = { delay_km: p.delay_km, delay_us: p.delay_us, sum: 0, n: 0 });
+        group.sum += p.db; group.n += 1;
+      }
+    }
+    return groups.filter((g) => g.n >= Math.min(3, recent.length))
+      .map((g) => ({ delay_km: g.delay_km, delay_us: g.delay_us, db: g.sum / g.n })).sort((a, b) => a.delay_km - b.delay_km);
+  }
+
+  function show(s) {
+    if (!s.available) {
+      idle = 4; // nothing to draw: ask again in five seconds, not in one
+      note.textContent = s.reason || "Kein Signalbild verfügbar.";
+      body.classList.toggle("held", !body.hidden);
+      state_.textContent = "";
+      return;
+    }
+    note.textContent = "";
+    body.hidden = false;
+    body.classList.remove("held");
+    // Created with the first picture: only now the boxes have their width.
+    if (!scopes) scopes = { spectrum: spectrumScope(specBox), dial: phaseDial(dialBox), impulse: impulseScope(cirBox) };
+    state_.textContent = `Stand ${fmtTime(s.at, false)} · jede Sekunde neu`;
+    if (s.spectrum) {
+      scopes.spectrum.update(s.spectrum, s);
+      setChildren(specFacts, "Der Block steht ", h("b", { text: `${fmtNumber(-s.spectrum.floor_db, 1)} dB` }),
+        ` über dem Rauschen daneben. Mitte ${s.frequency_hz ? fmtNumber(s.frequency_hz / 1e6, 3) + " MHz" : NA}${s.channel ? " (Kanal " + s.channel + ")" : ""}, `
+        + `Blockbreite ${fmtNumber(s.spectrum.block_hz / 1e6, 3)} MHz. Pegel relativ: 0 dB ist der mittlere Pegel im Block, der Empfänger ist nicht kalibriert.`);
+    } else specFacts.textContent = "Spektrum: vom Decoder gerade nicht geliefert.";
+    if (s.constellation) {
+      scopes.dial.update(s.constellation);
+      setChildren(dialFacts, "Streuung um die vier Soll-Phasen: ", h("b", { text: `${fmtNumber(s.constellation.rms_deg, 1)}°` }),
+        ` (reines Rauschen: ${fmtNumber(s.constellation.noise_rms_deg, 0)}°). Vier scharfe Strahlen sind ein sauberes Signal. `
+        + "Winkel: Phasensprung eines Trägers; Abstand von der Mitte: Zeitpunkt im Rahmen.");
+    } else dialFacts.textContent = "Phasenlage: nicht verfügbar – der Decoder ist nicht synchronisiert.";
+    if (s.impulse) {
+      const paths = steadyPaths(s.impulse.paths);
+      scopes.impulse.update(s.impulse, paths);
+      const tii = s.tii || [];
+      setChildren(cirFacts,
+        h("div", {}, table([
+          { title: "Weg", render: (p) => (p.delay_km === 0 ? "stärkster" : p.delay_km < 0 ? "früher" : "später") },
+          { title: "Laufzeitunterschied", num: true, render: (p) => `${signed(p.delay_km, 1)} km` },
+          { title: "Laufzeit", num: true, render: (p) => `${signed(p.delay_us, 0)} µs` },
+          { title: "Pegel", num: true, render: (p) => `${signed(p.db, 1)} dB` },
+        ], paths, null, true)),
+        h("div", {},
+          h("p", { class: "facts", text: `Jeder Punkt ist ein Weg, auf dem dasselbe Signal ankommt: ein Sender des Gleichwellennetzes oder eine Reflexion. `
+            + `Was bis ${fmtNumber(s.impulse.guard_km, 0)} km (246 µs) nach dem ersten Weg eintrifft, liegt im Schutzintervall und verstärkt den Empfang, statt ihn zu stören. `
+            + `Rauschen der Messung: ${fmtNumber(s.impulse.floor_db, 0)} dB.` }),
+          h("p", { class: "facts" }, "Senderkennungen (TII, Comb/Pattern): ",
+            tii.length ? tii.map((x) => `${x.comb}/${x.pattern}`).join(" · ") : "keine empfangen",
+            ". Das ist keine Standortbestimmung.")));
+    } else setChildren(cirFacts, h("p", { class: "facts", text: "Impulsantwort: vom Decoder gerade nicht geliefert." }));
+  }
+
+  async function tick() {
+    if (!view.isConnected || !running || busy || document.hidden) return;
+    if (idle > 0) { idle -= 1; return; }
+    if (Date.now() - since > LIMIT_MS) {
+      pause("Nach fünf Minuten angehalten, damit eine vergessene Seite den Decoder nicht dauerhaft abfragt.");
+      return;
+    }
+    busy = true;
+    try { show(await api("/api/ui/rf/signal")); }
+    catch (error) {
+      if (error.status === 404) pause("Dieses Gateway bietet das Live-Signal noch nicht an (ältere Softwareversion).", true);
+      else { note.textContent = `Live-Signal nicht abrufbar: ${error.message}`; state_.textContent = ""; }
+    }
+    busy = false;
+  }
+  function pause(reason, final) {
+    running = false;
+    toggle.textContent = "fortsetzen";
+    toggle.hidden = !!final;
+    state_.textContent = final ? "" : "angehalten";
+    note.textContent = reason || "";
+  }
+  toggle.addEventListener("click", () => {
+    if (running) { pause(""); return; }
+    running = true; idle = 0; since = Date.now(); toggle.textContent = "anhalten"; note.textContent = ""; tick();
+  });
+  let resizeTimer = null;
+  const onResize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (scopes && view.isConnected) for (const key in scopes) scopes[key].redraw(); }, 200); };
+  window.addEventListener("resize", onResize);
+  timer = setInterval(tick, INTERVAL_MS);
+  state.cleanup.push(() => { clearInterval(timer); clearTimeout(resizeTimer); window.removeEventListener("resize", onResize); });
+  tick();
+  return card;
+}
+
 async function pageRf(view) {
   const ranges = [["live", "Live"], ["15m", "15 min"], ["1h", "1 h"], ["24h", "24 h"], ["7d", "7 d"]];
   let range = "15m", showTable = false, timer = null;
@@ -474,7 +600,8 @@ async function pageRf(view) {
       load();
     } }));
   }
-  add(view, h("h1", { text: "RF-Analyse" }),
+  add(view, h("h1", { text: "RF-Analyse" }), liveSignal(view),
+    h("h2", { class: "section", text: "Verlauf" }),
     h("div", { class: "filters toolbar" }, seg, tableToggle, h("span", { class: "spacer" }),
       h("span", { class: "row" }, h("span", { class: "muted", text: "Export:" }), exportCsv, exportJson)),
     summary, charts, tableBox,
@@ -499,20 +626,29 @@ async function pageRf(view) {
     exportJson.setAttribute("download", `rf-${range}.json`);
     const points = deriveRf(data).points;
     const s = data.summary;
+    // Share of the time with a valid FIC: a point is 0 or 1, a minute value the share within it.
+    const lock = { sum: 0, n: 0, missing: 0 };
+    for (const p of points) {
+      if (p.rf_locked === null || p.rf_locked === undefined) lock.missing += 1;
+      else { lock.sum += Number(p.rf_locked); lock.n += 1; }
+    }
     setChildren(summary, 
       tile("SNR min / max", naPair(s.snr_min, s.snr_max, "dB", 1), "im gewählten Zeitraum"),
       tile("SNR Mittel / Median", naPair(s.snr_avg, s.snr_median, "dB", 1), "im gewählten Zeitraum"),
       tile("FIB-CRC-Fehlerquote", s.fib_crc_error_ratio === null ? NA : `${fmtNumber(s.fib_crc_error_ratio * 100, 3)} %`,
         `${fmtNumber(s.fib_crc_failed, 0)} fehlerhaft von ${fmtNumber(s.fib_ok + s.fib_crc_failed, 0)} FIB`),
+      tile("Empfang (FIC gültig)", lock.n ? `${fmtNumber((100 * lock.sum) / lock.n, lock.sum === lock.n ? 0 : 2)} %` : NA,
+        lock.n ? `der Zeit mit Messung${lock.missing ? `; ${fmtNumber(lock.missing, 0)} Punkte ohne Messung` : ""}` : "keine Messung im Zeitraum"),
       tile("Datenquelle", { memory: "Arbeitsspeicher (1 s)", rf_samples: "Detailwerte (1 s)", rf_rollup: "Minutenwerte" }[data.source], `${fmtNumber(points.length, 0)} Punkte`, true),
     );
     charts.replaceChildren();
+    const sync = { members: [] }; // the four charts share the position of the pointer
     for (const def of defs) {
       const box = h("div");
       const sub = def.bandMin && data.source === "rf_rollup" ? "Linie: Minutenmittel, Fläche: Minimum bis Maximum" : "Lücken: kein Messwert (nicht interpoliert)";
       charts.appendChild(h("div", { class: "card chart" }, h("h2", { text: `${def.title}${def.unit ? " in " + def.unit : ""}` }),
         h("div", { class: "sub", text: sub }), box));
-      lineChart(box, points, Object.assign({ formatTime: chartTime }, def, data.source === "rf_rollup" ? {} : { bandMin: null, bandMax: null }));
+      lineChart(box, points, Object.assign({ formatTime: chartTime, sync }, def, data.source === "rf_rollup" ? {} : { bandMin: null, bandMax: null }));
     }
     const strip = h("div");
     charts.appendChild(h("div", { class: "card chart" }, h("h2", { text: "Empfangszustand (gültiger FIC)" }), strip,

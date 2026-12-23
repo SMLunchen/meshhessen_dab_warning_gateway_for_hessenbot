@@ -169,6 +169,23 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
   Messwerte für Pi 4/5 fehlen noch (siehe [abnahme.md](abnahme.md), D13).
 - **Aufbewahrung:** Warnungen 365 Tage, Decoder-Ereignisse 90 Tage, RF-Detail 7 Tage,
   RF-Minutenwerte 90 Tage, Aufzeichnungen nach Kontingent (512 MB). Alles einstellbar.
+- **Live-Signal (RF-Analyse):** Oben auf der Seite steht das Empfangssignal, jede Sekunde
+  neu, solange die Seite im Vordergrund ist; nach fünf Minuten hält die Anzeige von selbst an
+  („fortsetzen“). Das Gateway fragt den Decoder dafür höchstens alle 0,7 s, gleich wie viele
+  Browser offen sind. Es ist reine Diagnose: Nichts davon geht in die Warnauswertung, und ein
+  Fehler dort lässt nur die Anzeige leer.
+  *Spektrum und Wasserfall* zeigen die 2,048 MHz um die Kanalmitte; der DAB-Block ist der
+  1,536 MHz breite Sockel. Die Zahl darunter sagt, wie weit er über dem Rauschen daneben
+  steht – zum Ausrichten der Antenne die schnellste Rückmeldung. Ein schmaler Strich im
+  Wasserfall, der nicht zum Block gehört, ist ein Störer.
+  *Impulsantwort:* Jede Spitze ist ein Weg, auf dem dasselbe Signal eintrifft – ein Sender
+  des Gleichwellennetzes oder eine Reflexion –, aufgetragen über dem Laufzeitunterschied zum
+  stärksten. Wege innerhalb des Schutzintervalls (74 km bzw. 246 µs nach dem ersten) helfen
+  dem Empfang; eine kräftige Spitze dahinter stört ihn.
+  *Phasenlage:* vier scharfe Strahlen sind ein sauberes Signal, eine gleichmäßig gefüllte
+  Scheibe ist Rauschen (Streuung 26°).
+  Alle Pegel sind relativ; ein RTL-SDR ist nicht kalibriert. Die Momentaufnahme lässt sich
+  als JSON herunterladen.
 - **Karte und Ortsangaben:** Warngebiete werden im Klartext angezeigt („Raum Kassel
   (Hessen)“); die Übersetzung der Standortcodes läuft offline aus einer mitgelieferten
   Ortsliste. Den Kartenhintergrund holt das **Gateway** vom Kachel-Server
@@ -235,7 +252,7 @@ erkennt Duplikate).
 | Decoder-Log: „no RTL-SDR on the USB bus“ | Stick fehlt, falsche VID:PID (`DECODER_USB_IDS`), USB-Kabel |
 | Decoder-Log: „No devices found“ / „usb_claim_interface error“ | DVB-Kerneltreiber aktiv (1.1) oder Stick von anderem Prozess belegt |
 | Decoder-Log: „Permission denied“ bei USB | udev-Regel bzw. `USB_GID` (1.2) |
-| Übersicht: „kein gültiger FIC“, Decoder erreichbar | Antenne, Kanal, Gain; RF-Analyse → SNR und FIB-CRC-Quote ansehen |
+| Übersicht: „kein gültiger FIC“, Decoder erreichbar | Antenne, Kanal, Gain; RF-Analyse → Live-Signal (steht der Block über dem Rauschen?), SNR und FIB-CRC-Quote ansehen |
 | „Kein FIG 0/15 im Ensemble“ | Kanal ohne EWS; Kanal prüfen |
 | „Hessenbot lehnt Token … ab“ | Token/Gateway-ID stimmen nicht; nach Korrektur wird automatisch weiter zugestellt |
 | Abgelehnte Ereignisse (Dead Letter) | Ursache in „Übergabe“ lesen; nach Behebung „erneut einreihen“ |

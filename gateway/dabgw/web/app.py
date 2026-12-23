@@ -277,6 +277,20 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             )  # fmt: skip
         return data
 
+    @app.get("/api/ui/rf/signal")
+    async def rf_signal(request: Request):
+        """Live picture of the signal (spectrum, impulse response, constellation). Diagnostics."""
+        need(request)
+        if runtime.adapter is None:
+            return {"available": False, "reason": "Kein Decoder angeschlossen (Betrieb ohne Empfänger)."}
+        try:
+            snapshot = dict(await runtime.adapter.signal_snapshot())
+        except Exception as exc:  # a picture that cannot be drawn must never become an error of the service
+            return {"available": False, "reason": redact(f"Signalbild nicht lesbar: {type(exc).__name__}")}
+        receiver = runtime.pipeline.status()
+        snapshot.update(channel=receiver["channel"], frequency_hz=receiver["frequency_hz"])
+        return snapshot
+
     @app.get("/api/ui/ensemble")
     async def ensemble(request: Request):
         need(request)

@@ -61,7 +61,9 @@ function hideTooltip() {
 }
 
 /* points: [{ts, <key>: number|null, ...}], ts in unix seconds.
- * opts: {key, title, unit, digits, bandMin, bandMax, zeroBased, formatTime, reference:{value,label}} */
+ * opts: {key, title, unit, digits, bandMin, bandMax, zeroBased, formatTime, reference:{value,label}, sync}
+ * sync: an object {members: []} shared by charts over the same time span. The chart under
+ * the pointer shows its tooltip; the others mark the same moment and write their value. */
 // Charts are drawn at the pixel width of their container (never scaled), so text keeps
 // the size of the surrounding interface. The caller re-renders after a resize.
 function widthOf(container) {
@@ -182,15 +184,42 @@ function lineChart(container, points, opts) {
     }
     return best;
   }
-  function reveal(index, clientX, clientY) {
-    focusIndex = index;
+  const valueText = (p) => `${fmtNumber(p[opts.key], opts.digits)}${opts.unit ? " " + opts.unit : ""}`;
+  const syncLabel = svgEl("text", { class: "c-endlabel c-sync", visibility: "hidden" }, svg);
+  function place(index) {
     const p = measured[index];
     const x = xOf(p.ts), y = yOf(p[opts.key]);
     cross.setAttribute("x1", x); cross.setAttribute("x2", x); cross.setAttribute("visibility", "visible");
     dot.setAttribute("cx", x); dot.setAttribute("cy", y); dot.setAttribute("visibility", "visible");
+    return { p, x, y };
+  }
+  const self = {
+    // Another chart of the group is under the pointer: mark the same moment here.
+    follow(ts) {
+      const { p, x, y } = place(nearest(ts));
+      const left = x > W - M.r - 80;
+      syncLabel.setAttribute("x", left ? x - 8 : x + 8);
+      syncLabel.setAttribute("y", Math.max(M.t + 10, y - 8));
+      syncLabel.setAttribute("text-anchor", left ? "end" : "start");
+      syncLabel.textContent = valueText(p);
+      syncLabel.setAttribute("visibility", "visible");
+    },
+    hide() {
+      cross.setAttribute("visibility", "hidden");
+      dot.setAttribute("visibility", "hidden");
+      syncLabel.setAttribute("visibility", "hidden");
+    },
+  };
+  const others = () => (opts.sync ? opts.sync.members.filter((m) => m !== self) : []);
+  if (opts.sync) opts.sync.members.push(self);
+  function reveal(index, clientX, clientY) {
+    focusIndex = index;
+    const { p } = place(index);
+    syncLabel.setAttribute("visibility", "hidden");
+    for (const member of others()) member.follow(p.ts);
     showTooltip(clientX, clientY, (tip) => {
       const value = document.createElement("b");
-      value.textContent = `${fmtNumber(p[opts.key], opts.digits)}${opts.unit ? " " + opts.unit : ""}`;
+      value.textContent = valueText(p);
       tip.appendChild(value);
       const name = document.createElement("div");
       name.textContent = opts.title;
@@ -207,8 +236,8 @@ function lineChart(container, points, opts) {
     });
   }
   function clear() {
-    cross.setAttribute("visibility", "hidden");
-    dot.setAttribute("visibility", "hidden");
+    self.hide();
+    for (const member of others()) member.hide();
     hideTooltip();
   }
   hit.addEventListener("pointermove", (event) => {
@@ -335,5 +364,5 @@ function lockStrip(container, points, formatTime) {
   }
 }
 
-window.DabCharts = { lineChart, lockStrip, fmtNumber, hideTooltip, sparkline };
+window.DabCharts = { lineChart, lockStrip, fmtNumber, hideTooltip, sparkline, showTooltip };
 })();
