@@ -1,0 +1,39 @@
+# Sender des bundesweiten DAB+-Multiplex "DR Deutschland" auf Kanal 5C (178,352 MHz):
+# Hessen und die Nachbarstandorte, die dort ankommen koennen.
+#
+# Das Gateway benutzt diese Liste, wenn Kanal 5C empfangen wird und keine eigene Liste
+# vorliegt (config/transmitters.csv, siehe config/transmitters.example.csv). Sie dient
+# allein der Anzeige unter RF-Analyse -> "Sender des Gleichwellennetzes".
+#
+# Stand: Dezember 2026. Ohne Gewaehr - Netze werden umgebaut.
+#
+# Quellen:
+#   Kennungen (TII) und Leistung   Sendertabellen des UKW/TV-Arbeitskreis e.V.
+#                                  (ukwtv.de, DABLIST von fmlist.org), Laender Hessen,
+#                                  Rheinland-Pfalz, Baden-Wuerttemberg und Bayern
+#   Koordinaten                    GeoNames (CC BY 4.0), Turm am jeweiligen Standort;
+#                                  Mainz-Kastel nach dem Wikipedia-Artikel zum Sender
+#
+# Nicht enthalten: Gelnhausen/Schnepfenkopf (17/08, 2 kW) - keine Koordinaten des Mastes
+# gefunden. Wer sie hat, traegt die Zeile in einer eigenen Liste nach.
+#
+# delay_us (Verzoegerung, mit der ein Sender im Netz laeuft) ist nicht veroeffentlicht und
+# steht auf 0. Verzoegert der Betreiber einen Sender, liegt dessen Empfangsweg um 0,3 km je
+# Mikrosekunde neben dem hier erwarteten.
+main;sub;name;lat;lon;erp_kw;delay_us
+11;2;Heidelberg/Königstuhl;49.40373;8.72844;10;0
+12;8;Würzburg/Frankenwarte;49.78051;9.90738;10;0
+12;14;Kreuzberg (Rhön);50.36948;9.98047;10;0
+17;1;Mainz-Kastel;50.02256;8.27707;10;0
+17;2;Frankfurt (Main)/Europaturm;50.13530;8.65468;5;0
+17;3;Großer Feldberg (Taunus);50.23222;8.45853;5;0
+17;4;Hoher Meißner;51.20725;9.84768;10;0
+17;5;Gießen/Dünsberg;50.65064;8.58055;3.2;0
+17;6;Fulda/Hummelskopf;50.60396;9.67674;3.2;0
+17;7;Rimberg;50.79738;9.46120;10;0
+17;9;Kassel/Habichtswald;51.31410;9.34591;10;0
+17;10;Biedenkopf/Sackpfeife;50.95112;8.53209;10;0
+17;11;Hardberg (Odenwald);49.54009;8.80338;10;0
+17;12;Hohe Wurzel (Taunus);50.10928;8.13343;5;0
+21;2;Koblenz/Kühkopf;50.30904;7.56961;10;0
+21;11;Bad Kreuznach/Schanzenkopf;49.82692;7.83386;7.1;0

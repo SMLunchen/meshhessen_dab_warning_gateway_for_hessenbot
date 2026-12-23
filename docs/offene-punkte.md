@@ -131,17 +131,22 @@ Offen aus diesem Lauf:
 20. **Abnahmewerte sind Engineering-Ziele.** Schwellen wie `asa.confirmations = 2`,
     `resume_window_s = 300`, Text-Wartezeiten und die Watchdog-Grenzen sind begründete
     Startwerte, nicht am Signal kalibriert.
-21. **Live-Signal noch nicht am Antennensignal gesehen.** Spektrum, Impulsantwort und
-    Phasenlage sind gegen den echten Decoder (welle-cli aus dem gepinnten Commit) geprüft,
-    aber mit einem erzeugten Testsignal aus einer Datei (`tools/dab_test_signal.py`): fünf
+21. **Live-Signal am Antennensignal gesehen, aber nicht vermessen.** Spektrum, Impulsantwort
+    und Phasenlage sind gegen den echten Decoder (welle-cli aus dem gepinnten Commit) geprüft,
+    und zwar mit einem erzeugten Testsignal aus einer Datei (`tools/dab_test_signal.py`): fünf
     Wege mit bekannten Laufzeiten und Pegeln, bekanntes Rauschen, ein Markierungsträger. Die
     Laufzeitunterschiede kamen auf 0,1 km genau heraus, die Pegel auf etwa 1 dB, die
     Frequenzrichtung stimmt. Offen ist der Weg über den Stick (`rtl_tcp`): Dort hält
     welle-cli die Abtastwerte für das Spektrum in einem kleinen Puffer, der nur beim Abholen
     nachgefüllt wird; das Spektrum ist dadurch ein bis zwei Abfragen alt. Der Schwellwert,
     ab dem eine Spitze als Weg zählt (9 dB über dem Rauschen der Messung, höchstens 24 dB
-    unter dem stärksten), ist ein Startwert.
-22. **Senderkennungen: nur die stärksten, und noch nicht am Antennensignal gesehen.** Was
+    unter dem stärksten), ist ein Startwert. Am Antennensignal (Pi, Kanal 5C, Dezember 2026)
+    sah das Bild plausibel aus: Block rund 20 dB über dem Rauschen daneben, Streuung der
+    Phasen 10 bis 16°, acht und mehr Wege. Schwache Wege nahe am Schwellwert kamen und gingen
+    von Bild zu Bild; deshalb mittelt das Gateway die Impulsantwort jetzt über einige
+    Sekunden, und die Oberfläche zeigt einen Weg erst, wenn er sich hält. Gegen ein
+    Messgerät verglichen ist nichts davon.
+22. **Senderkennungen: nur die stärksten; die Senderliste pflegt niemand automatisch.** Was
     welle-cli selbst als TII meldet, ist am Empfangsort unbrauchbar (es nennt zur
     Unterkennung 2 jedes Muster). Das Gateway wertet deshalb das Nullsymbol selbst aus. Der
     Decoder gibt davon nur das Betragsspektrum heraus, und zwar eines Fensters, das rund 200
@@ -151,14 +156,27 @@ Offen aus diesem Lauf:
     Teilen sich zwei etwa gleich starke Sender eine Unterkennung, lässt sich ohne
     Senderliste nicht sagen, welche es sind. Ob TII tatsächlich nur in jedem zweiten
     Nullsymbol liegt, wie die Auswertung annimmt, ist am Signal zu bestätigen (für den
-    anderen Fall gibt es einen Rückfall). Die Zuordnung der Empfangswege über die Laufzeit
-    ist geprüft, hängt aber an einer Senderliste, die der Betreiber pflegt: Eine offene,
-    amtliche Liste mit TII-Kennungen und Koordinaten wurde nicht gefunden. Ersatzweise
-    bietet die Karte Türme als Kandidaten an (GeoNames, rund 970 in Deutschland), sobald
-    der stärkste Sender gewählt ist. Aus den Laufzeiten allein lässt er sich nicht
-    bestimmen: In einer Simulation mit diesen Türmen erklärten typischerweise 7 bis 26
-    Standorte alle Wege gleich gut, mit Bergen als Kandidaten über 3000. Welche Türme den
-    Kanal wirklich tragen, weiß die Liste nicht.
+    anderen Fall gibt es einen Rückfall). Am Antennensignal (Pi, Kanal 5C) erkannte die
+    Auswertung den stärksten Sender mit rund 6 dB, zeitweise einen zweiten knapp über der
+    Schwelle; mehr nicht. Die Zuordnung der Empfangswege über die Laufzeit
+    ist geprüft, hängt aber an einer Senderliste: Eine offene, amtliche Liste mit
+    TII-Kennungen und Koordinaten wurde nicht gefunden. Für Kanal 5C liegt eine von Hand
+    zusammengestellte bei (16 Standorte in Hessen und den Nachbarländern, Stand Dezember
+    2026, Quellen im Kopf von `gateway/dabgw/geodata/transmitters-5C.csv`). Sie veraltet,
+    wenn das Netz umgebaut wird, und niemand pflegt sie automatisch nach. Es fehlen
+    Gelnhausen/Schnepfenkopf (17/08, keine Koordinaten gefunden) und alle Verzögerungen,
+    mit denen der Betreiber einzelne Sender laufen lässt (nicht veröffentlicht; ein
+    verzögerter Sender liegt um 0,3 km je Mikrosekunde neben seinem Weg). Kennungen und
+    Leistungen aller 16 Zeilen sind an den Sendertabellen nachgeprüft, die Koordinaten nicht
+    vor Ort. Für andere Kanäle gibt es keine mitgelieferte Liste.
+    Ersatzweise bietet die Karte Türme als Kandidaten an (GeoNames, rund 970 in
+    Deutschland), sobald der stärkste Sender feststeht. Aus den Laufzeiten allein lässt er
+    sich nicht bestimmen: In einer Simulation mit diesen Türmen erklärten typischerweise 7
+    bis 26 Standorte alle Wege gleich gut, mit Bergen als Kandidaten über 3000. Welche
+    Türme den Kanal wirklich tragen, weiß die Liste nicht.
+    Die Zuordnung steht und fällt mit dem eingetragenen Standort der Antenne: Ein Kilometer
+    daneben verschiebt die Wege um bis zu einem Kilometer, und aus „zugeordnet“ wird
+    „möglich“. Den Standort aus den Laufzeiten selbst zu schätzen, ist nicht gebaut.
 
 ## Empfohlene Reihenfolge
 

@@ -135,7 +135,9 @@ for (const [index, tab] of tabs.entries()) {
 // the gateway to these two requests is replaced by a synthetic one (a block 20 dB above noise,
 // three paths, four phase clusters, one identified transmitter, two listed ones, half a
 // minute of waterfall). Drawing, hovering, switching and pausing are the page's own.
-await evaluate(`(() => { const real = window.fetch; window.fetch = async (url, opts) => {
+// Every fourth picture carries one more, weak path, as a real receiver has them near the
+// threshold: the page must not grow and shrink with it.
+await evaluate(`(() => { const real = window.fetch; let pictures = 0; window.fetch = async (url, opts) => {
   const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   if (String(url).includes('/api/ui/rf/waterfall')) {
     const row = () => btoa(String.fromCharCode(...Array.from({ length: 512 }, (_, i) => (i > 64 && i < 448 ? 190 : 90) + Math.floor(Math.random() * 30))));
@@ -147,21 +149,23 @@ await evaluate(`(() => { const real = window.fetch; window.fetch = async (url, o
     return Math.round(100 * Math.log10((Math.abs(khz) <= 768 ? 1 : 0.01) * (noise() + noise() + noise() + noise()) / 4)) / 10; });
   const cir = Array.from({ length: 512 }, () => -40 + 5 * Math.random()); cir[76] = -9; cir[96] = 0; cir[146] = -6;
   const deg = Array.from({ length: 1200 }, () => [45, 135, -135, -45][Math.floor(Math.random() * 4)] + (Math.random() + Math.random() + Math.random() - 1.5) * 16);
+  const passing = ++pictures % 4 === 2 ? [{ delay_km: 30.2, delay_us: 100.7, db: -21 }] : [];
   return json({ available: true, at: new Date().toISOString(), sample_rate_hz: 2048000, channel: '5C', frequency_hz: 178352000,
     spectrum: { span_hz: 2048000, block_hz: 1536000, db, floor_db: -20.1, quiet_khz: [800, 920] },
     impulse: { start_km: -28.11, step_km: 0.2928, db: cir, floor_db: -38, guard_km: 73.8,
-      paths: [{ delay_km: -5.9, delay_us: -19.5, db: -9 }, { delay_km: 0, delay_us: 0, db: 0 }, { delay_km: 14.6, delay_us: 48.8, db: -6 }] },
+      paths: [{ delay_km: -5.9, delay_us: -19.5, db: -9 }, { delay_km: 0, delay_us: 0, db: 0 }, { delay_km: 14.6, delay_us: 48.8, db: -6 }, ...passing] },
     constellation: { deg, per_symbol: 16, rms_deg: 8.2, noise_rms_deg: 26 },
     tii: { cells_db: Array.from({ length: 8 }, (_, block) => Array.from({ length: 24 }, (_, sub) => (sub === 3 && [2, 3, 4, 7].includes(block) ? 6.5 : 0))),
       lit_db: 2, codes: [{ main: 12, sub: 3, db: 6.5 }], shared: [], pictures: 60, wanted: 60 },
     site: { location: { lat: 50, lon: 9 }, listed: 2, problems: [], unlisted: [], basis: 'tii',
       // Without a named strongest transmitter the page asks for one; with one it draws the rings.
       ...(String(url).includes('anchor=')
-        ? { anchor: { name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, kind: 'sender', distance_km: 18.1 },
+        ? { anchor: { name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, kind: 'sender', distance_km: 18.1, by: 'viewer' },
             rings: [{ delay_km: -5.9, radius_km: 12.2, candidates: [] }, { delay_km: 0, radius_km: 18.1, candidates: [{ name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, kind: 'sender', miss_km: 0 }] },
               { delay_km: 14.6, radius_km: 32.7, candidates: [{ name: 'Fernmeldeturm Musterhöhe', lat: 49.75, lon: 9.2, kind: 'sender', miss_km: 0.2 }] }] }
         : { explanations: 12, nearby: [{ name: 'Sendemast Beispielberg', lat: 50.1, lon: 8.8, distance_km: 18.1, kind: 'sender' }] }),
-      paths: { 1: { name: 'Testsender West', code: '12/03', miss_km: 0 }, 2: { name: 'Testsender Ost', code: '40/07', miss_km: 0.4 } },
+      list: 'mitgelieferte',
+      paths: { 1: { name: 'Testsender West', code: '12/03', miss_km: 0, sure: true }, 2: { name: 'Testsender Ost', code: null, miss_km: 1.4, sure: false } },
       transmitters: [
         { name: 'Testsender West', code: '12/03', lat: 50.03, lon: 8.72, received: 'identified', tii_db: 6.5, distance_km: 20, bearing_deg: 280, direction: 'westlich', erp_kw: 10, delay_us: 0 },
         { name: 'Testsender Ost', code: '40/07', lat: 49.98, lon: 9.4, received: 'no', tii_db: null, distance_km: 28.8, bearing_deg: 95, direction: 'östlich', erp_kw: null, delay_us: 0 }] } }); }; })()`);
@@ -180,6 +184,14 @@ report.signal = await evaluate(`(() => { const canvases = [...document.querySele
     codes: document.querySelector('#view .sites .facts')?.textContent || '',
     spans: [...document.querySelectorAll('#view .signal .segmented .seg')].map((b) => b.textContent),
     fall: document.querySelector('#view .ramp span')?.textContent || '' }; })()`);
+// The page holds still while the pictures come in: same height of the card, same rows, for
+// six seconds with a path that comes and goes.
+report.steady = [];
+for (let i = 0; i < 12; i++) {
+  report.steady.push(await evaluate(`(() => { const card = document.querySelector('#view .signal'); return Math.round(card.getBoundingClientRect().height) + '/' +
+    document.querySelectorAll('#view .paths tbody tr').length + '/' + Math.round(document.documentElement.scrollHeight); })()`));
+  await sleep(500);
+}
 // Naming the strongest transmitter: choose it from the list, see the rings and the towers on
 // them, and take the choice back again.
 const anchorState = () => evaluate(`({ ask: !!document.getElementById('anchor-pick'), named: document.querySelector('#view .sites .anchor')?.textContent || '',
@@ -354,6 +366,7 @@ if (sig.canvases !== 4 || sig.painted.some((n) => n < 50)) failures.push(`live s
 if (sig.siteMaps !== 1 || sig.siteRows.length !== 2 || !sig.pathNames || !sig.codes.includes("12/03 Testsender West")) {
   failures.push(`live signal: transmitters not shown (${sig.siteMaps} maps, rows ${JSON.stringify(sig.siteRows)}, names in paths ${sig.pathNames}, "${sig.codes.slice(0, 60)}")`);
 }
+if (new Set(report.steady).size !== 1) failures.push(`live signal: the page changes height while it updates (${JSON.stringify([...new Set(report.steady)])})`);
 const an = report.anchor;
 if (!an.before.ask || an.before.rings !== 0) failures.push(`strongest transmitter: not asked for (${JSON.stringify(an.before)})`);
 if (an.chosen.ask || !an.chosen.named.includes("Sendemast Beispielberg") || an.chosen.rings !== 2 || !an.chosen.candidates) failures.push(`strongest transmitter: choice not shown (${JSON.stringify(an.chosen)})`);

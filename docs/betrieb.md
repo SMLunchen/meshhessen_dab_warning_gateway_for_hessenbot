@@ -193,26 +193,43 @@ Mit AUX-Referenzprocessor: `docker compose --profile aux up -d` und in den Einst
   im Nullsymbol eine Kennung mit (TII: Haupt- und Unterkennung, angezeigt als `12/03`). Das
   Raster zeigt, welche Kennungen ankommen; erkannt werden auf diesem Weg nur die stärksten
   Sender (bis etwa 8 dB unter dem stärksten), und die Auswertung braucht rund eine Minute.
-  Namen gibt es mit einer **Senderliste**: `config/transmitters.example.csv` nach
+  Namen gibt es mit einer **Senderliste**. Für Kanal 5C (bundesweiter Multiplex) liegt eine
+  bei: `gateway/dabgw/geodata/transmitters-5C.csv` mit den Standorten in Hessen und den
+  Nachbarn, die dort ankommen können (16 Sender, Stand und Quellen im Kopf der Datei). Für
+  andere Kanäle, andere Gegenden oder Korrekturen `config/transmitters.example.csv` nach
   `config/transmitters.csv` kopieren und die eigenen Sender eintragen (Kennung, Name, Breite,
-  Länge; optional Leistung und Verzögerung). Das Gateway liefert keine Liste mit; es liest
-  die Datei neu, sobald sie sich ändert. Ist zusätzlich der **Standort der Antenne**
-  eingetragen (Einstellungen → Standort), kommen Entfernung, Richtung und eine Karte dazu,
-  und die Wege der Impulsantwort werden den Sendern zugeordnet: Alle Sender strahlen
-  dasselbe Signal gleichzeitig ab, also zeigen sich die Unterschiede in der Entfernung als
-  Unterschiede in der Laufzeit. Das klappt auch für Sender, deren Kennung zu schwach ist –
-  aber nur, wenn die Liste stimmt und die Sender ohne eigene Verzögerung laufen (oder diese
-  in der Spalte `delay_us` steht). Eine Reflexion ist ein Weg ohne Sender. Der Standort
-  bleibt im Gateway: Er steht in keinem Ereignis, keiner Zustandsmeldung, keinem Export und
-  nicht im Audit-Protokoll.
-  **Ohne Senderliste** hilft die Karte beim Suchen. Die Impulsantwort kennt nur
-  Unterschiede in der Entfernung; jeder Weg liegt deshalb auf einem Ring um die Antenne,
-  dessen Radius bis auf einen gemeinsamen Betrag feststeht – die Entfernung des stärksten
-  Senders. Unter der Karte wählt man diesen stärksten Sender (aus den Türmen der Umgebung
-  oder per Klick in die Karte); dann zeichnet die Karte die Ringe und markiert die Türme,
-  die darauf stehen, und die Tabelle der Wege nennt sie als Kandidaten. Die Türme stammen
-  aus einer mitgelieferten Liste (rund 970 Türme und Masten in Deutschland, GeoNames). Das
-  sind Kandidaten, keine Feststellung: Nicht jeder Turm trägt den Kanal, nicht jeder Sender
+  Länge; optional Leistung und Verzögerung). Eine eigene Liste ersetzt die mitgelieferte
+  vollständig; das Gateway liest sie neu, sobald sie sich ändert. Welche Liste gilt, steht
+  unter der Tabelle der Sender.
+  Ist zusätzlich der **Standort der Antenne** eingetragen (Einstellungen → Standort), kommen
+  Entfernung, Richtung und eine Karte dazu, und die Wege der Impulsantwort werden den Sendern
+  zugeordnet: Alle Sender strahlen dasselbe Signal gleichzeitig ab, also zeigen sich die
+  Unterschiede in der Entfernung als Unterschiede in der Laufzeit. Ausgangspunkt ist der
+  stärkste Sender, den das Gateway an seiner Kennung erkannt hat – er gehört zum stärksten
+  Weg. Von ihm aus bekommt jeder weitere Weg den Sender der Liste, dessen Entfernung auf
+  0,75 km passt; jeder Sender wird nur einmal vergeben. Das klappt auch für Sender, deren
+  Kennung zu schwach ist. Liegt ein Sender bis 2,5 km neben einem Weg, nennt die Oberfläche
+  ihn als „möglich“ und schreibt den Abstand dazu. Mehrere solche Fälle zugleich heißen
+  meist, dass der eingetragene Standort nicht genau stimmt (Ortsmitte statt Antenne: ein
+  Kilometer Fehler verschiebt die Wege um bis zu einem Kilometer) oder dass ein Sender im
+  Netz verzögert läuft (Spalte `delay_us`). Eine Reflexion ist ein Weg ohne Sender. Solange
+  noch keine Kennung erkannt ist, behauptet die Oberfläche wenig: Erst wenn vier Wege
+  zugleich auf die Liste passen, nennt sie die Zuordnung, und dann nur als Hinweis. Der
+  Standort bleibt im Gateway: Er steht in keinem Ereignis, keiner Zustandsmeldung, keinem
+  Export und nicht im Audit-Protokoll.
+  Damit die Liste der Wege ruhig bleibt, mittelt das Gateway die Impulsantwort über einige
+  Sekunden; ein Weg erscheint erst, wenn er in mehreren Bildern hintereinander zu sehen war,
+  und verschwindet erst, wenn er eine Weile fehlt. Gezeigt werden höchstens die acht
+  stärksten Wege.
+  **Für Wege ohne Sender in der Liste** – und ganz ohne Liste – hilft die Karte beim Suchen.
+  Die Impulsantwort kennt nur Unterschiede in der Entfernung; jeder Weg liegt deshalb auf
+  einem Ring um die Antenne, dessen Radius bis auf einen gemeinsamen Betrag feststeht – die
+  Entfernung des stärksten Senders. Ist dieser an seiner Kennung erkannt, zeichnet die Karte
+  die Ringe von selbst. Sonst wählt man ihn unter der Karte (aus den Sendern und Türmen der
+  Umgebung oder per Klick in die Karte); dann zeichnet die Karte die Ringe und markiert die
+  Türme, die darauf stehen, und die Tabelle der Wege nennt sie als Kandidaten. Die Türme
+  stammen aus einer mitgelieferten Liste (rund 970 Türme und Masten in Deutschland,
+  GeoNames). Das sind Kandidaten, keine Feststellung: Nicht jeder Turm trägt den Kanal, nicht jeder Sender
   steht in der Liste, und eine Verzögerung im Netz verschiebt den Ring. Den stärksten Sender
   aus den Ringen selbst zu bestimmen, geht nicht – meist erklären zehn bis zwanzig Standorte
   alle Wege gleich gut; die Oberfläche nennt diese Zahl. Die Wahl merkt sich nur der Browser.

@@ -115,6 +115,8 @@ class WelleAdapter:
         self._signal_lock = asyncio.Lock()
         self.signal_rounds = 0  # how often the decoder was actually asked
         self._tii_pictures: deque[list[list[float]]] = deque(maxlen=signalview.TII_PICTURES)
+        self._impulse_average = signalview.ImpulseAverage()
+        self._impulse_mono = 0.0
         # Spectra of the last hour for the waterfall: (unix time, one byte per bin).
         self.signal_history: deque[tuple[float, bytes]] = deque(maxlen=SIGNAL_HISTORY_ROWS)
         self._history_mono = 0.0
@@ -511,12 +513,15 @@ class WelleAdapter:
             raw = dict(parts)
             spectrum = signalview.spectrum(signalview.floats(raw["spectrum"], signalview.T_U))
             self._remember(spectrum, raw["nullspectrum"])
+            if now - self._impulse_mono > 30.0:
+                self._impulse_average.reset()  # nobody looked for a while: do not mix in what was then
+            self._impulse_mono = now
             snapshot: dict[str, Any] = {
                 "available": True,
                 "at": rfc3339_ms(self.pipeline.clock.now()),
                 "sample_rate_hz": signalview.SAMPLE_RATE_HZ,
                 "spectrum": spectrum,
-                "impulse": signalview.impulse(signalview.floats(raw["impulseresponse"], signalview.T_U)),
+                "impulse": signalview.impulse(signalview.floats(raw["impulseresponse"], signalview.T_U), self._impulse_average),
                 "constellation": signalview.constellation(signalview.floats(raw["constellation"])),
                 # Our own reading of the null symbol. What welle-cli reports as TII is kept for
                 # comparison only: it names every pattern once two transmitters share a sub

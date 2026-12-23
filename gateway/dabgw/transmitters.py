@@ -45,6 +45,7 @@ RING_TOLERANCE_KM = 0.75  # how far a tower may stand off a ring and still be of
 CANDIDATE_RANGE_KM = 160.0  # towers further away are not considered
 SAME_SITE_KM = 1.2  # towers this close together are one site (a mast field counts once)
 NEARBY_KM = 100.0  # transmitter sites offered to choose the strongest one from
+NEAR_MISS_KM = 2.5  # a listed transmitter this far off a ring is still named, as possible
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,14 @@ def load(path: str | Path) -> tuple[list[Transmitter], list[str]]:
             if len(problems) < 5:
                 problems.append(f"{file.name}, Zeile {number}: {exc}")
     return found[:500], problems
+
+
+def bundled(channel: str | None) -> Path | None:
+    """The list of transmitters that ships with the gateway for this channel, if there is one."""
+    if not channel or not channel.isalnum():
+        return None
+    path = DATA_DIR / f"transmitters-{channel.upper()}.csv"
+    return path if path.is_file() else None
 
 
 def _bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -307,25 +316,56 @@ def picture(
         "paths": {},
         "basis": None,
     }
-    if location is not None and paths and rows:
-        # By travel time, over all transmitters of the list: the identification shows only
-        # the strongest ones, the impulse response also the weak.
-        result["paths"] = assign(paths, rows)
-        heard = {r["name"] for r in rows if r["received"] != "no"}
-        if result["paths"]:
-            # "tii": at least one assigned transmitter also identifies itself - the shift
-            # between measured and expected travel times is then anchored, not merely fitted.
-            result["basis"] = "tii" if any(m["name"] in heard for m in result["paths"].values()) else "geometry"
     if location is not None and paths:
-        # Towers as candidates - with or without a list. Needs one transmitter to start from:
-        # the one given, or failing that the strongest listed one that identifies itself.
+        # One transmitter to start from fixes everything else: the one the viewer named, or
+        # failing that the strongest listed one that identifies itself.
         pool = _pool(location, rows)
+        named_by_viewer = anchor is not None
         if anchor is None:
             strongest = max((r for r in rows if r["received"] == "identified"), key=lambda r: r["tii_db"], default=None)
             anchor = (strongest["lat"], strongest["lon"]) if strongest else None
         if anchor is not None:
             result["anchor"], result["rings"] = rings(location, anchor, paths, pool)
+            result["anchor"]["by"] = "viewer" if named_by_viewer else "tii"
+            # A listed transmitter on the ring of a path is that path's transmitter - each
+            # transmitter once, the best fit first. A path left over gets the transmitters
+            # that miss its ring by a kilometre or two, named as possible: the usual reason
+            # is a position of the antenna that is not exact (a town centre is no antenna).
+            start = result["anchor"]["distance_km"]
+            ranged = [r for r in rows if r.get("range_km") is not None]
+            claims = sorted(
+                (abs(r["range_km"] - start - path["delay_km"]), index, r["name"])
+                for index, path in enumerate(paths) for r in ranged
+                if abs(r["range_km"] - start - path["delay_km"]) <= RING_TOLERANCE_KM
+            )  # fmt: skip
+            by_name = {r["name"]: r for r in ranged}
+            taken: set[str] = set()
+            for _, index, name in claims:
+                if index in result["paths"] or name in taken:
+                    continue
+                taken.add(name)
+                r = by_name[name]
+                result["paths"][index] = {"name": name, "code": r["code"], "sure": True,
+                                          "miss_km": round(r["range_km"] - start - paths[index]["delay_km"], 1)}  # fmt: skip
+            for index, path in enumerate(paths):
+                if index in result["paths"]:
+                    continue
+                radius = start + path["delay_km"]
+                near = sorted((r for r in ranged if r["name"] not in taken and abs(r["range_km"] - radius) <= NEAR_MISS_KM),
+                              key=lambda r: abs(r["range_km"] - radius))[:2]  # fmt: skip
+                if near:
+                    # Named in the order of the list, not of the fit: two that fit about
+                    # equally well must not swap places from one picture to the next.
+                    result["paths"][index] = {"name": " oder ".join(sorted(r["name"] for r in near)), "code": None, "sure": False,
+                                              "miss_km": round(near[0]["range_km"] - radius, 1)}  # fmt: skip
+            result["basis"] = "anchor" if named_by_viewer else "tii"
         else:
+            # Nothing to start from. A common shift under which several paths meet listed
+            # transmitters is a hint at best: with two or three paths it is found by chance.
+            found = assign(paths, rows) if rows else {}
+            if len(found) >= 4:
+                result["paths"] = {index: {**match, "sure": False} for index, match in found.items()}
+                result["basis"] = "geometry"
             result["explanations"] = explanations(paths, pool)
         # To choose the strongest transmitter from: the known sites around, nearest first.
         result["nearby"] = [

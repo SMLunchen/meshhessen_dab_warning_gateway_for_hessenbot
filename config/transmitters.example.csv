@@ -10,9 +10,14 @@
 # Ist ausserdem der Standort der Antenne eingestellt (Einstellungen -> Standort), kommen
 # Entfernung, Richtung, eine Karte und die Zuordnung der Empfangswege dazu.
 #
-# Woher die Angaben: Das Gateway liefert keine Senderliste mit. Die Kennungen, die am
-# eigenen Standort ankommen, zeigt die RF-Analyse; welche Standorte dazu gehoeren, steht in
-# den Senderlisten der Netzbetreiber und in Sendertabellen fuer DAB+.
+# Fuer Kanal 5C in Hessen ist das nicht noetig: Dafuer liegt dem Gateway eine Liste bei
+# (gateway/dabgw/geodata/transmitters-5C.csv), die gilt, solange es config/transmitters.csv
+# nicht gibt. Eine eigene Liste ersetzt die mitgelieferte vollstaendig - wer nur einen Sender
+# ergaenzen will, kopiert deren Zeilen hierher und fuegt seine dazu.
+#
+# Woher die Angaben: Die Kennungen, die am eigenen Standort ankommen, zeigt die RF-Analyse;
+# welche Standorte dazu gehoeren, steht in den Senderlisten der Netzbetreiber und in
+# Sendertabellen fuer DAB+.
 #
 # Spalten (Trennzeichen ; oder ,):
 #   main      TII-Hauptkennung, 0 bis 69

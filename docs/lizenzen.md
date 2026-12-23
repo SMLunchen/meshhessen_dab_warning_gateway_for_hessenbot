@@ -86,6 +86,7 @@ Für die Karte liegt Folgendes im Image:
 | Umrisse von Ländern und Bundesländern, Umriss von Hessen | Natural Earth 1:10m und 1:50m, vereinfacht | gemeinfrei (public domain) | `gateway/dabgw/geodata/basemap.json`, `hessen.geojson` |
 | Ortsliste (rund 19 000 Orte, Deutschland ab 1 000 Einwohnern) | GeoNames `cities1000`/`cities15000`, Auszug | CC BY 4.0 – Namensnennung steht in der Fußzeile der Oberfläche | `gateway/dabgw/geodata/places.tsv` |
 | Türme und Masten in Deutschland (rund 970; Kandidaten für Senderstandorte) | GeoNames `DE`, Merkmal `S.TOWR`, Auszug | CC BY 4.0 – wie oben | `gateway/dabgw/geodata/towers.tsv` |
+| Senderliste für Kanal 5C (16 Standorte in Hessen und den Nachbarländern) | von Hand zusammengestellt, Stand Dezember 2026. Kennungen (TII) und Leistungen: Sendertabellen des UKW/TV-Arbeitskreis e.V. (ukwtv.de, DABLIST von fmlist.org). Koordinaten: GeoNames, für Mainz-Kastel der Wikipedia-Artikel zum Sender | Kennungen, Leistungen und Koordinaten sind Tatsachenangaben, hier 16 Zeilen; die Quellen stehen im Kopf der Datei. GeoNames CC BY 4.0 – wie oben | `gateway/dabgw/geodata/transmitters-5C.csv` |
 
 Erzeugt mit `tools/build_geodata.py` (deterministisch, nur Standardbibliothek); die
 Rohdaten liegen nicht im Repository.

@@ -167,3 +167,30 @@ def test_null_symbol_and_waterfall_row_refuse_or_clamp():
     assert sv.tii_cells(None) is None and sv.tii_cells([1.0] * 10) is None and sv.tii_cells([0.0] * sv.T_U) is None
     assert sv.tii([]) is None
     assert list(sv.waterfall_row([-45.0, -40.0, -15.0, 10.0, 20.0])) == [0, 0, 128, 255, 255]
+
+
+def test_averaged_impulse_response_gives_a_steady_list_of_paths():
+    """Weak paths come and go from picture to picture; averaged, they are there or not."""
+    rng = random.Random(3)
+    paths = {700: 0.0, 1033: -6.2, 1117: -6.6, 941: -11.3, 667: -11.4, 956: -11.6}  # amplitudes: two at -12, three at -23 dB
+
+    def picture() -> list[float]:
+        values = [-20.0 + 10 * math.log10(max(1e-6, math.sqrt(rng.expovariate(1.0)))) for _ in range(sv.T_U)]
+        for index, level in paths.items():
+            noise = 10 ** -2.0 * math.sqrt(rng.expovariate(1.0)) * math.cos(rng.uniform(0.0, 6.28))
+            values[index] = 10 * math.log10(max(1e-6, abs(10 ** (level / 10) + noise)))
+        return values
+
+    average = sv.ImpulseAverage()
+    single, averaged = set(), set()
+    for count in range(40):
+        values = picture()
+        single.add(tuple(p["delay_km"] for p in sv.impulse(values)["paths"]))
+        result = sv.impulse(values, average)
+        if count >= 8:
+            averaged.add(tuple(p["delay_km"] for p in result["paths"]))
+    assert len(single) > 2  # the reason for averaging
+    assert averaged == {(-4.8, 0.0, 35.3, 37.5, 48.7, 61.0)}
+    assert result["db"][96] == 0.0 and len(result["db"]) == 512  # still aligned on the strongest path
+    average.reset()
+    assert average.power is None

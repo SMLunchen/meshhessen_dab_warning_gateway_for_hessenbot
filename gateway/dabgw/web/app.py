@@ -298,27 +298,36 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         snapshot.update(channel=receiver["channel"], frequency_hz=receiver["frequency_hz"])
         if snapshot.get("available"):
             # Names, distances and the assignment of paths, as far as list and position allow.
-            table, problems = transmitter_table()
+            table, problems, source = transmitter_table()
             snapshot["site"] = transmitters.picture(
                 parse_location(str(settings.get("receiver.location"))), table, snapshot.get("tii"),
                 (snapshot.get("impulse") or {}).get("paths"), parse_location(anchor[:60]),
             )
             snapshot["site"]["problems"] = problems
             snapshot["site"]["listed"] = len(table)
+            snapshot["site"]["list"] = source
         return snapshot
 
     _table_cache: dict[str, Any] = {"key": None, "value": ([], [])}
 
-    def transmitter_table() -> tuple[list, list]:
-        """The operator's list of transmitters, read again only when the file changed."""
-        path = Path(str(settings.get("receiver.transmitters_file")))
+    def transmitter_table() -> tuple[list, list, str | None]:
+        """The list of transmitters, read again only when its file changed.
+
+        The operator's own list wins. Without one, the list that ships with the gateway for
+        the received channel is used (transmitters, source); source says which it was.
+        """
+        own = Path(str(settings.get("receiver.transmitters_file")))
+        path, source = (own, "eigene") if own.is_file() else (transmitters.bundled(str(settings.get("decoder.channel"))), "mitgelieferte")
+        if path is None:
+            return [], [], None
         try:
             key = (str(path), path.stat().st_mtime_ns)
         except OSError:
             key = (str(path), None)
         if _table_cache["key"] != key:
             _table_cache["key"], _table_cache["value"] = key, transmitters.load(path)
-        return _table_cache["value"]
+        found, problems = _table_cache["value"]
+        return found, problems, source
 
     @app.get("/api/ui/rf/waterfall")
     async def rf_waterfall(request: Request):

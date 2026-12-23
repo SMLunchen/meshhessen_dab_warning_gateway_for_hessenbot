@@ -150,7 +150,10 @@ function table(allColumns, rows, onRow, plain) {
       const content = cell(c, row);
       // The column title travels with the cell: on a narrow screen every row is shown as a
       // list of "title: value" and cells without content are left out.
-      tr.appendChild(h("td", { class: c.num ? "num" : null, "data-label": c.title || null }, blank(content) ? null : content));
+      // clip: the cell keeps to one line and shows the rest on hovering - for tables that are
+      // redrawn every second and must not change their height with the length of a name.
+      tr.appendChild(h("td", { class: c.num ? "num" : c.clip ? "clip" : null, "data-label": c.title || null,
+        title: c.clip && typeof content === "string" ? content : null }, blank(content) ? null : content));
     }
     body.appendChild(tr);
   }
@@ -491,17 +494,20 @@ function liveSignal(view) {
   try { anchor = window.localStorage.getItem("dabgw.anchor") || ""; } catch (_e) { /* storage switched off */ }
   function setAnchor(value) {
     anchor = value;
+    lastAnchor = null;  // the viewer has decided: nothing of the previous picture is held on to
     try { if (value) window.localStorage.setItem("dabgw.anchor", value); else window.localStorage.removeItem("dabgw.anchor"); } catch (_e) { /* not kept, still used */ }
     idle = 0;
     tick();
   }
 
-  // A path counts once it shows in three of the last five pictures: single pictures are
-  // noisy, and a list that changes every second makes the page jump.
+  // The list of paths must not flicker: a path joins it once it shows in half of the last
+  // eight pictures and leaves it only when it has all but vanished from them. (The gateway
+  // already averages the impulse response; this takes care of what is left at the threshold.)
   const recent = [];
+  let steady = [];
   function steadyPaths(paths) {
     recent.unshift(paths);
-    if (recent.length > 5) recent.length = 5;
+    if (recent.length > 8) recent.length = 8;
     const groups = [];
     for (const list of recent) {
       for (const p of list) {
@@ -510,8 +516,30 @@ function liveSignal(view) {
         group.sum += p.db; group.n += 1;
       }
     }
-    return groups.filter((g) => g.n >= Math.min(3, recent.length))
-      .map((g) => ({ delay_km: g.delay_km, delay_us: g.delay_us, db: g.sum / g.n })).sort((a, b) => a.delay_km - b.delay_km);
+    const kept = (g) => steady.some((old) => Math.abs(old.delay_km - g.delay_km) <= 0.3);
+    steady = groups.filter((g) => (kept(g) ? g.n >= Math.min(2, recent.length) : g.n >= Math.min(4, recent.length)))
+      // A path keeps the distance it was first shown with: 48,7 and 48,9 km are the same path.
+      .map((g) => { const old = steady.find((o) => Math.abs(o.delay_km - g.delay_km) <= 0.3); return { delay_km: old ? old.delay_km : g.delay_km, delay_us: old ? old.delay_us : g.delay_us, db: g.sum / g.n }; })
+      // Never more than the table has room for: the strongest eight.
+      .sort((x, y) => y.db - x.db).slice(0, 8)
+      .sort((x, y) => x.delay_km - y.delay_km);
+    return steady;
+  }
+  // What the gateway said about a path last time is kept until it says something else, so
+  // that rings and names do not blink when a path is missing from a single picture.
+  const ringOf = new Map(), senderOf = new Map();
+  const keyOf = (p) => { const s0 = steady.find((o) => Math.abs(o.delay_km - p.delay_km) <= 0.3); return s0 ? String(s0.delay_km) : null; };
+  let lastAnchor = null, lastAnchorAt = 0;
+  function remember(site, rawPaths) {
+    // A transmitter named by its identifier can miss the threshold in one evaluation and be
+    // back in the next. The picture built on it stays for a quarter of a minute.
+    if (site.anchor) { lastAnchor = site.anchor; lastAnchorAt = Date.now(); }
+    else if (lastAnchor && lastAnchor.by === "tii" && site.location && Date.now() - lastAnchorAt < 15000) { site.anchor = lastAnchor; site.rings = site.rings || []; site.kept = true; }
+    (site.rings || []).forEach((ring) => { const key = keyOf(ring); if (key !== null) ringOf.set(key, ring); });
+    // While the starting point is merely kept, the gateway has said nothing new about names.
+    if (!site.kept) rawPaths.forEach((p, index) => { const key = keyOf(p); if (key !== null) { if (site.paths && site.paths[index]) senderOf.set(key, site.paths[index]); else senderOf.delete(key); } });
+    for (const map of [ringOf, senderOf]) for (const key of [...map.keys()]) if (!steady.some((o) => String(o.delay_km) === key)) map.delete(key);
+    if (!site.rings) ringOf.clear();
   }
 
   // The past of the waterfall, kept by the gateway while nobody was looking.
@@ -569,8 +597,13 @@ function liveSignal(view) {
     // Names, distances, map: as far as the position of the antenna and a list of transmitters are known.
     const located = !!site.location, listed = site.listed > 0;
     const problems = (site.problems || []).map((text) => h("p", { class: "note warn", text }));
-    const pathOf = {};
-    for (const index in site.paths || {}) pathOf[site.paths[index].name] = site.paths[index];
+    // Per listed transmitter: is one of the paths its own (sure), or possibly its own?
+    const pathOf = {}, maybeOf = {};
+    for (const match of senderOf.values()) {
+      if (match.sure) pathOf[match.name] = match;
+      else for (const name of match.name.split(" oder ")) maybeOf[name] = match;
+    }
+    const rings = steady.map((p) => ringOf.get(String(p.delay_km))).filter(Boolean);
     if (!located) {
       if (siteMap) { siteMap.remove(); siteMap = null; siteKey = ""; }
       setChildren(siteMapBox, problems, h("p", { class: "note" },
@@ -580,12 +613,12 @@ function liveSignal(view) {
     } else {
       // Towers standing on a ring, once each, for the map.
       const candidates = [], seen = new Set();
-      for (const ring of site.rings || []) for (const c of ring.candidates) if (!seen.has(c.name) && c.kind !== "liste") { seen.add(c.name); candidates.push(c); }
+      for (const ring of rings) for (const c of ring.candidates) if (!seen.has(c.name) && c.kind !== "liste") { seen.add(c.name); candidates.push(c); }
       const sites = {
         receiver: site.location,
         transmitters: site.transmitters.map((t) => ({ name: t.name, lat: t.lat, lon: t.lon, heard: t.received !== "no" || !!pathOf[t.name] })),
         // The ring of the strongest path runs through the chosen transmitter and needs no name.
-        rings: (site.rings || []).map((ring) => ({ radius_km: ring.radius_km, label: ring.delay_km === 0 ? "" : `${signed(ring.delay_km, 1)} km` })),
+        rings: rings.map((ring) => ({ radius_km: ring.radius_km, label: ring.delay_km === 0 ? "" : `${signed(ring.delay_km, 1)} km` })),
         candidates, anchor: site.anchor || null,
       };
       const key = JSON.stringify(sites);
@@ -608,6 +641,7 @@ function liveSignal(view) {
         setChildren(siteNote, h("div", { class: "anchor" },
           h("span", {}, "Stärkster Sender: ", h("b", { text: site.anchor.name || "gewählter Punkt" }), ` in ${fmtNumber(site.anchor.distance_km, 1)} km.`),
           anchor ? h("button", { type: "button", class: "link", id: "anchor-clear", text: "aufheben", onclick: () => setAnchor("") }) : h("span", { class: "muted", text: "(an seiner Kennung erkannt)" })),
+          Object.keys(maybeOf).length >= 2 ? h("p", { class: "facts", text: "Mehrere Wege liegen ein bis zwei Kilometer neben einem Sender der Liste. Das spricht für einen Standort der Antenne, der nicht genau stimmt: Ein Kilometer daneben verschiebt die Ringe um bis zu einen Kilometer. Unter Einstellungen auf fünf Nachkommastellen eintragen." }) : null,
           h("p", { class: "facts", text: "Die Ringe zeigen, wo die übrigen Wege herkommen können: Jeder Weg liegt um seinen Laufzeitunterschied weiter oder näher als der stärkste. "
             + "Offene Punkte sind Türme, die auf einem Ring stehen (Liste: GeoNames) – Kandidaten, keine Feststellung. Ein Klick auf einen Punkt oder in die Karte wählt einen anderen Bezug." }));
       } else {
@@ -630,10 +664,18 @@ function liveSignal(view) {
         { title: "Richtung", optional: true, render: (t) => (t.bearing_deg === undefined ? "" : `${t.direction} (${t.bearing_deg}°)`) },
         { title: "Leistung", num: true, optional: true, render: (t) => (t.erp_kw ? `${fmtNumber(t.erp_kw, 1)} kW` : "") },
         { title: "Empfang", render: (t) => (t.received === "identified" ? chip("good", `Kennung empfangen (${signed(t.tii_db, 1)} dB)`)
+          : pathOf[t.name] ? chip("info", "Weg nach Laufzeit zugeordnet")
           : t.received === "possible" ? chip("unknown", "Kennung möglich")
-          : pathOf[t.name] ? chip("info", "nach Laufzeit zugeordnet") : h("span", { class: "muted", text: "nicht erkannt" })) },
+          : maybeOf[t.name] ? chip("unknown", `Weg möglich (${fmtNumber(Math.abs(maybeOf[t.name].miss_km), 1)} km neben dem Ring)`)
+          : h("span", { class: "state chip none", text: "nicht erkannt" })) }, // the same box as the others: rows keep their height
       ], site.transmitters, null, true),
-      site.basis === "geometry" ? h("p", { class: "facts", text: "Die Zuordnung der Empfangswege beruht hier allein auf den Laufzeitunterschieden und den Entfernungen aus der Liste – ohne empfangene Kennung. Sie stimmt nur, wenn die Sender ohne eigene Verzögerung betrieben werden oder diese in der Liste steht." }) : null);
+      h("p", { class: "facts", text: (site.list === "mitgelieferte"
+        ? `Senderliste: die mitgelieferte für Kanal ${s.channel || ""} (${site.listed} Sender, Kennungen und Leistung nach den Tabellen des UKW/TV-Arbeitskreis, Koordinaten GeoNames; ohne Gewähr). Eine eigene Liste in config/transmitters.csv ersetzt sie. `
+        : `Senderliste: eigene Liste config/transmitters.csv (${site.listed} Sender). `)
+        // One wording for every case: this line is redrawn every second and must not change its length.
+        + "Zugeordnet wird über die Laufzeit, und zwar vom stärksten Sender aus, sobald er feststeht (an seiner Kennung erkannt oder gewählt): "
+        + "Ein Sender der Liste, der auf dem Ring eines Weges steht, gilt als dessen Sender. Ohne diesen Ausgangspunkt ist eine Zuordnung nur ein Hinweis. "
+        + "Verzögert der Netzbetreiber einen Sender, verschiebt sich dessen Ring." }));
     } else setChildren(siteTable);
     return site;
   }
@@ -666,30 +708,29 @@ function liveSignal(view) {
         ` (reines Rauschen: ${fmtNumber(s.constellation.noise_rms_deg, 0)}°). Vier scharfe Strahlen sind ein sauberes Signal. `
         + "Winkel: Phasensprung eines Trägers; Abstand von der Mitte: Zeitpunkt im Rahmen.");
     } else dialFacts.textContent = "Phasenlage: nicht verfügbar – der Decoder ist nicht synchronisiert.";
-    const site = showSites(s);
+    const paths = s.impulse ? steadyPaths(s.impulse.paths) : [];
+    remember(s.site || {}, s.impulse ? s.impulse.paths : []);
+    showSites(s);
     if (s.impulse) {
-      const paths = steadyPaths(s.impulse.paths);
       scopes.impulse.update(s.impulse, paths);
-      // Which transmitter a path belongs to, where list and position allow to say so.
-      const senders = {};
-      s.impulse.paths.forEach((p, index) => { if (site.paths && site.paths[index]) senders[p.delay_km] = site.paths[index]; });
-      const sender = (p) => { const key = Object.keys(senders).find((km) => Math.abs(Number(km) - p.delay_km) <= 0.3); return key === undefined ? null : senders[key]; };
+      const sender = (p) => senderOf.get(String(p.delay_km));
+      const ring = (p) => ringOf.get(String(p.delay_km));
       setChildren(cirFacts,
         h("div", {}, table([
           { title: "Weg", render: (p) => (p.delay_km === 0 ? "stärkster" : p.delay_km < 0 ? "früher" : "später") },
           { title: "Laufzeitunterschied", num: true, render: (p) => `${signed(p.delay_km, 1)} km` },
           { title: "Laufzeit", num: true, render: (p) => `${signed(p.delay_us, 0)} µs` },
-          { title: "Pegel", num: true, render: (p) => `${signed(p.db, 1)} dB` },
-          { title: "Sender", optional: true, render: (p) => { const m = sender(p); return m ? `${m.name}${Math.abs(m.miss_km) >= 0.5 ? ` (${signed(m.miss_km, 1)} km neben der Erwartung)` : ""}` : ""; } },
-          { title: "Kandidaten auf dem Ring", optional: true, render: (p) => {
-            const ring = (site.rings || []).find((r) => Math.abs(r.delay_km - p.delay_km) <= 0.3);
-            return ring && ring.candidates.length ? ring.candidates.map((c) => c.name).join(" · ") : "";
+          { title: "Pegel", num: true, render: (p) => `${signed(p.db, 0)} dB` },
+          { title: "Sender", optional: true, clip: true, render: (p) => { const m = sender(p); return !m ? "" : m.sure ? m.name : `möglich: ${m.name} (${fmtNumber(Math.abs(m.miss_km), 1)} km neben dem Ring)`; } },
+          { title: "Türme auf dem Ring", optional: true, clip: true, render: (p) => {
+            const names = ((ring(p) || {}).candidates || []).filter((c) => c.kind !== "liste").map((c) => c.name);
+            return names.join(" · ");
           } },
         ], paths, null, true)),
         h("div", {},
           h("p", { class: "facts", text: `Jeder Punkt ist ein Weg, auf dem dasselbe Signal ankommt: ein Sender des Gleichwellennetzes oder eine Reflexion. `
             + `Was bis ${fmtNumber(s.impulse.guard_km, 0)} km (246 µs) nach dem ersten Weg eintrifft, liegt im Schutzintervall und verstärkt den Empfang, statt ihn zu stören. `
-            + `Rauschen der Messung: ${fmtNumber(s.impulse.floor_db, 0)} dB.` })));
+            + `Gemittelt über die letzten Sekunden; Rauschen der Messung: ${fmtNumber(s.impulse.floor_db, 0)} dB.` })));
     } else setChildren(cirFacts, h("p", { class: "facts", text: "Impulsantwort: vom Decoder gerade nicht geliefert." }));
   }
 

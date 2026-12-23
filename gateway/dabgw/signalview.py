@@ -122,8 +122,39 @@ def spectrum(magnitudes: list[float] | None) -> dict[str, Any] | None:
     }
 
 
-def impulse(values: list[float] | None) -> dict[str, Any] | None:
-    """Impulse response around its strongest path, in dB against that path."""
+class ImpulseAverage:
+    """Running mean of the impulse response, aligned on its strongest path.
+
+    A single frame is noisy: a weak path 23 dB down shows in one picture and not in the
+    next, and a list of paths that changes every second is of no use to anyone. Averaged
+    over some frames (in power, which is what adds up), such a path is either there or not.
+    """
+
+    def __init__(self, weight: float = 0.25) -> None:
+        self.weight = weight
+        self.power: list[float] | None = None  # relative to the strongest path, offsets -BEFORE .. AFTER
+        self.floor: float | None = None
+
+    def add(self, relative_db: list[float], floor_db: float) -> tuple[list[float], float]:
+        power = [10.0 ** (level / 10.0) for level in relative_db]
+        if self.power is None or len(self.power) != len(power):
+            self.power, self.floor = power, floor_db
+        else:
+            w = self.weight
+            self.power = [old + w * (new - old) for old, new in zip(self.power, power)]
+            self.floor = self.floor + w * (floor_db - self.floor)  # type: ignore[operator]
+        top = max(self.power)
+        return [_db(value / top) for value in self.power], self.floor  # type: ignore[return-value]
+
+    def reset(self) -> None:
+        self.power = self.floor = None
+
+
+def impulse(values: list[float] | None, average: ImpulseAverage | None = None) -> dict[str, Any] | None:
+    """Impulse response around its strongest path, in dB against that path.
+
+    With ``average`` the result is the running mean over the last pictures, not this one.
+    """
     if values is None or len(values) != T_U:
         return None
     # welle-cli sends 10*log10 of an amplitude; twice that is the level of the path.
@@ -133,9 +164,12 @@ def impulse(values: list[float] | None) -> dict[str, Any] | None:
     if peak <= -200.0:
         return None  # all zero: no frame has been correlated yet
     floor = median(levels) - peak
+    window = [levels[(peak_index + offset) % T_U] - peak for offset in range(-IMPULSE_BEFORE - 1, IMPULSE_AFTER + 1)]
+    if average is not None:
+        window, floor = average.add(window, floor)
 
-    def at(offset: int) -> float:
-        return levels[(peak_index + offset) % T_U] - peak
+    def at(offset: int) -> float:  # offsets -BEFORE-1 .. AFTER: one spare on each side for the comparison of neighbours
+        return window[offset + IMPULSE_BEFORE + 1]
 
     # Paths: local maxima that stand clear of the noise. The correlation of a band-limited
     # signal has side lobes around every path (13 dB down, two samples away), so the
