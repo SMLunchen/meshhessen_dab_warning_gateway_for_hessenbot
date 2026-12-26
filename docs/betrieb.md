@@ -164,8 +164,8 @@ eine Warnung mehr als erlaubt, kommt das Ergebnis als `over_budget` und unvollst
 gekennzeichnet, mit den erlaubten Nachrichten und der Angabe, was fehlt. Unter
 „AUX-Processor“ stehen die Nachrichten einzeln mit ihrer Länge.
 Der mitgelieferte Referenzprocessor liefert immer genau einen Text. Mehrteilig arbeitet der
-getrennte Dienst `mh-warning-shortener` (Tabelle der amtlichen Standardsätze, ohne
-Sprachmodell): Image bauen, im Netz des Gateways starten und `aux.url` auf
+getrennte Dienst [mh-warning-shortener](https://github.com/SMLunchen/mh-warning-shortener)
+(Tabelle der amtlichen Standardsätze, ohne Sprachmodell): Image bauen, im Netz des Gateways starten und `aux.url` auf
 `http://<name>:8080/api/v1/process` stellen – zuerst im Schattenbetrieb.
 
 **Ohne SDR (Entwicklung, Replay):** `docker compose -f compose.dev.yml up --build`.

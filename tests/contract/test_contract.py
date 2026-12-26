@@ -9,6 +9,7 @@ against the reference implementation of the bot side.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 
@@ -99,6 +100,33 @@ def test_a_processor_result_may_consist_of_several_messages(contracts):
     envelope.update(event_type="warning.enriched", reception=None, processor=dict(result, input_sha256="b" * 64))
     envelope["evidence"] = {**(envelope.get("evidence") or {}), "original_text_sha256": "b" * 64}
     assert contracts.errors(ENVELOPE, envelope) == []
+
+
+@pytest.mark.parametrize("name,complete,parts", [("two-parts", True, 2), ("incomplete", False, 2)])
+def test_published_examples_of_results_in_several_messages_hold_what_the_gateway_promises(contracts, name, complete, parts):
+    """contracts/examples: what a receiver gets when a shortened warning needs more than one radio message."""
+    original = json.loads((ROOT / "contracts" / "examples" / f"{name}.original.json").read_text(encoding="utf-8"))
+    enriched = json.loads((ROOT / "contracts" / "examples" / f"{name}.enriched.json").read_text(encoding="utf-8"))
+    assert contracts.errors(ENVELOPE, original) == [] and contracts.errors(ENVELOPE, enriched) == []
+    assert enriched["event_type"] == "warning.enriched" and enriched["schema_version"] == "1.0" and enriched["mode"] == "replay"
+    # The result belongs to exactly this revision and this text; source and warning are untouched.
+    assert (enriched["alert_id"], enriched["revision"]) == (original["alert_id"], original["revision"])
+    assert enriched["source"] == original["source"] and enriched["warning"] == original["warning"]
+    text = original["warning"]["original_text"]
+    result = enriched["processor"]
+    assert result["schema_version"] == "1.1" and result["input_sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+    assert enriched["evidence"]["original_text_sha256"] == result["input_sha256"]
+    # Every message is within the budget, the first one is the summary.
+    assert len(result["parts"]) == parts and result["parts"][0] == result["summary"]
+    assert all(0 < len(part.encode("utf-8")) <= 180 and part == part.strip() for part in result["parts"])
+    assert result["summary_utf8_bytes"] == len(result["summary"].encode("utf-8"))
+    assert all(0 <= span["start"] < span["end"] <= len(text) for span in result["evidence_spans"])
+    if complete:
+        assert result["status"] == "candidate" and not result["incomplete"] and result["critical_omissions"] == []
+        assert result["parts_needed"] == len(result["parts"])
+    else:
+        assert result["status"] == "over_budget" and result["incomplete"] and result["critical_omissions"]
+        assert result["parts_needed"] > len(result["parts"])
 
 
 def change(path: str, value):

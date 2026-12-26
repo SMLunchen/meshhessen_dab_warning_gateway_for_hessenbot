@@ -16,6 +16,8 @@ openapi/   OpenAPI 3.1, verweist auf die Schemas
 fixtures/
   replay/     synthetische Decoder-Zeitleisten (*.jsonl), Eingabe für das Gateway
   envelopes/  die Envelopes, die das Gateway daraus erzeugen muss, Eingabe für den Bot
+examples/  einzelne Ereignisse zum Nachlesen und Einspielen: Kurztexte aus mehreren
+           Funknachrichten (`*.original.json` zuerst senden, dann `*.enriched.json`)
 ```
 
 | Datei | Gegenstand |

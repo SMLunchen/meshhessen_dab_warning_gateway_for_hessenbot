@@ -6,7 +6,7 @@
 **Schnittstellenvertrag:** Abschnitt 5 und 6 des begleitenden Dokuments `MeshHessen_DAB_Warndecoder_Entwicklungsauftrag.md` (API v1); beide Aufträge müssen gemeinsam implementiert und getestet werden. Die maschinenlesbare, verbindliche Fassung liegt im Gateway-Repository unter [`contracts/`](contracts/README.md): JSON Schema 2020-12, OpenAPI 3.1 und gemeinsame Fixtures.
 
 > **Änderungen in 1.3:**
-> - **Kurztexte aus mehreren Funknachrichten** (3.5, neuer Punkt „Mehrteilige AUX-Ergebnisse“): Das Processor-Ergebnis in `warning.enriched` kann `parts` und `parts_needed` tragen. Additiv; der Umschlag bleibt bei `schema_version` 1.0, das Processor-Ergebnis trägt 1.1.
+> - **Kurztexte aus mehreren Funknachrichten** (3.5, neuer Punkt „Mehrteilige AUX-Ergebnisse“): Das Processor-Ergebnis in `warning.enriched` kann `parts` und `parts_needed` tragen. Additiv; der Umschlag bleibt bei `schema_version` 1.0, das Processor-Ergebnis trägt 1.1. Was der Bot dafür im Einzelnen tun muss, samt Abnahmefällen und Beispielen, steht in der [Anpassungsdefinition „Kurztexte aus mehreren Funknachrichten“](Hessenbot_Anpassung_Mehrteilige_Kurztexte.md).
 >
 > **Änderungen in 1.1** (das Gateway ist inzwischen implementiert, der Vertrag ist in der Richtung unverändert):
 > - Neu **3.4 Netzwerk und Erreichbarkeit**: Wer verbindet sich wohin, was der Bot anbieten muss, Aufstellung auf demselben Gerät und auf getrennten Geräten.

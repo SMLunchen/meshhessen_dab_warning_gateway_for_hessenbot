@@ -203,6 +203,10 @@ Text, und **jede** Nachricht hält das Bytebudget ein (`aux.max_utf8_bytes` minu
 gezählt in UTF-8-Bytes); mehr als `aux.max_parts` Nachrichten kommen nie an. Ob und wie
 gesendet wird – alle Teile, nur der erste, mit welcher Nummerierung –, entscheidet der
 Empfänger. Die Reserve ist für das gedacht, was er selbst davorsetzt („1/2", eine Kennung).
+Was ein Empfänger beim Senden mehrerer Nachrichten beachten sollte, ist für den Hessenbot
+ausgeschrieben in der
+[Anpassungsdefinition](../Hessenbot_Anpassung_Mehrteilige_Kurztexte.md); zwei Ereignisse zum
+Einspielen liegen unter [`contracts/examples/`](../contracts/examples/).
 
 ## Zustand des Empfangs (optional)
 
