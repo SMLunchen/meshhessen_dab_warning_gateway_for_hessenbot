@@ -249,6 +249,24 @@ def test_replay_runs_in_the_test_namespace_only(app_client):
     again = client.get(f"/api/ui/alerts/{alert_id}?ns=test").json()
     assert [r["envelope"] for r in again["revisions"]] == [r["envelope"] for r in detail["revisions"]]
 
+    # What became of the text for the radio: the interface is told the limits it explains the
+    # result with, and the list says how many messages a warning has and whether that is all.
+    assert again["aux"] == {"mode": "disabled", "part_utf8_bytes": 180, "max_utf8_bytes": 200, "reserved_utf8_bytes": 20,
+                            "max_parts": 4, "target_parts": 2}  # fmt: skip
+    assert client.get("/api/ui/alerts?ns=test").json()["items"][0]["processor_result"] is None
+    answer = {"status": "over_budget", "summary": "Erste Nachricht.", "parts": ["Erste Nachricht.", "Zweite Nachricht."],
+              "parts_needed": 5, "incomplete": True}  # fmt: skip
+    with runtime.testbench.db.write() as conn:
+        conn.execute("INSERT INTO processor_jobs (job_id, alert_id, revision, input_sha256, aux_mode, state, created_at, updated_at)"
+                     " VALUES ('job-1', ?, 99, '', 'enabled', 'done', '2026-12-26T10:00:00Z', '2026-12-26T10:00:00Z')", (alert_id,))  # fmt: skip
+        conn.execute("INSERT INTO processor_results (job_id, received_at, response, status, valid, disposition, summary)"
+                     " VALUES ('job-1', '2026-12-26T10:00:01Z', ?, 'over_budget', 1, 'forwarded', 'Erste Nachricht.')",
+                     (json.dumps(answer),))  # fmt: skip
+    assert client.get("/api/ui/alerts?ns=test").json()["items"][0]["processor_result"] == {"status": "over_budget", "parts": 2, "parts_needed": 5}
+    listed = client.get("/api/ui/processor?ns=test").json()
+    assert listed["limits"]["max_parts"] == 4 and listed["limits"]["target_parts"] == 2
+    assert listed["jobs"][0]["parts"] == ["Erste Nachricht.", "Zweite Nachricht."] and listed["jobs"][0]["parts_needed"] == 5
+
     # Debug bundle: complete, replayable, anonymised.
     bundle = client.get(f"/api/ui/export/alert/{alert_id}?ns=test")
     with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:

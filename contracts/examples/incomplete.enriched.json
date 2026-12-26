@@ -126,9 +126,9 @@
       "runtime_ms": 1.0,
       "confidence": null,
       "notes": [
-        "left out by R-INFO-DROPPED: [646,695)",
-        "target of 2 messages missed: 4 needed, the free text is kept word for word",
-        "needs 4 messages of 180 bytes, 2 allowed"
+        "Weggelassen – sagt nichts zu tun (R-INFO-DROPPED): „Wir informieren Sie, wenn die Gefahr vorüber ist.“",
+        "Ziel von 2 Nachrichten verfehlt: 4 nötig. Der freie Text bleibt im Wortlaut.",
+        "Braucht 4 Nachrichten zu je 180 Bytes, erlaubt sind 2."
       ]
     }
   },

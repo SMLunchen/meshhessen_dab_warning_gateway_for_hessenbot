@@ -222,6 +222,10 @@ const WATCHDOG_STATE = { ok: "in Ordnung", backend_unreachable: "Decoder nicht e
 const JOB_STATE = { pending: "wartet", running: "läuft", done: "fertig", failed: "fehlgeschlagen", skipped: "übersprungen", superseded: "überholt" };
 const TIME_QUALITY = { synced: "synchronisiert", broadcast_validated: "durch DAB-Zeit bestätigt", uncertain: "unsicher" };
 const AUX_MODE = { disabled: "aus", enabled_shadow: "Schattenbetrieb", enabled: "aktiv" };
+// What the processor made of a warning text, and where that result went.
+const RESULT_LABEL = { candidate: ["good", "vollständig"], over_budget: ["warn", "unvollständig"], no_summary: ["idle", "kein Kurztext"], unsupported: ["idle", "nicht bearbeitbar"], error: ["bad", "Fehler im Processor"] };
+const DISPOSITION_LABEL = { forwarded: "an den Empfänger übergeben", shadow: "Schattenbetrieb: bleibt hier", local_only: "bleibt hier: diese Ergebnisart wird nicht übergeben", rejected: "abgelehnt: Prüfung nicht bestanden", archived_stale: "verworfen: von neuerer Revision überholt", transport_error: "Processor nicht erreichbar" };
+const ORIGIN_LABEL = { dls: "dynamische Labels (DLS)", journaline: "Journaline", other: "andere Quelle", none: "kein Text" };
 const outboxState = (value) => { const [kind, text] = OUTBOX_STATE[value] || ["idle", value]; return chip(kind, text); };
 // State of one alert message. The phase is added while it says more than the state does.
 function alertState(a) {
@@ -947,6 +951,18 @@ function deliveryCell(a) {
   return out.length ? h("span", { class: "row" }, out) : h("span", { class: "muted", text: "nichts zu übergeben" });
 }
 
+// The short text for the radio that belongs to a warning: how many messages, complete or not.
+function shortTextCell(a) {
+  const r = a.processor_result;
+  if (r && r.status === "candidate") return `${r.parts} ${r.parts === 1 ? "Nachricht" : "Nachrichten"}`;
+  if (r && r.status === "over_budget") {
+    return h("div", {}, chip("warn", "unvollständig"),
+      r.parts_needed ? h("div", { class: "sub", text: `${r.parts} von ${r.parts_needed} Nachrichten` }) : null);
+  }
+  if (r && RESULT_LABEL[r.status]) return h("span", { class: "muted", text: RESULT_LABEL[r.status][1] });
+  return h("span", { class: "muted", text: JOB_STATE[a.processor_state] || a.processor_state || "" });
+}
+
 async function pageAlerts(view) {
   const f = {
     q: h("input", { type: "search", placeholder: "Volltext, ID, Dienst" }),
@@ -999,7 +1015,7 @@ async function pageAlerts(view) {
             : h("span", { class: "muted", text: CONTENT_LABEL[a.content_status] || a.content_status })) },
           { title: "Quelle", render: (a) => (a.scope === "oe" ? `anderes Ensemble ${a.other_ensemble_id}` : `${a.service_label || "Dienst unbekannt"} · SubCh ${a.subchannel_id ?? "?"}`) },
           { title: "Übergabe", render: deliveryCell },
-          { title: "AUX", optional: true, render: (a) => JOB_STATE[a.processor_state] || a.processor_state || "" },
+          { title: "Kurztext", optional: true, render: shortTextCell },
         ], data.items, (a) => { location.hash = `#/alerts/${a.alert_id}`; }),
         data.total > data.items.length ? h("div", { class: "pager" }, `${data.items.length} von ${data.total} angezeigt`,
           shown < MOST
@@ -1085,8 +1101,9 @@ async function pageAlert(view, alertId) {
     h("div", { class: "stack" },
       h("div", { class: "card" }, h("h2", { text: "Originaltext" }),
         highlightSpans(env && env.warning.original_text, spans),
-        h("p", { class: "muted", text: env ? `${CONTENT_LABEL[env.warning.content_status]} · Herkunft: ${env.warning.text_origin} · Sprache: ${env.warning.language || "unbekannt"}` : "" }),
-        spans.length ? h("p", { class: "muted", text: "Markiert: Belegstellen des Processor-Kandidaten (Vorschläge, keine Garantie)." }) : null),
+        h("p", { class: "muted", text: env ? `${CONTENT_LABEL[env.warning.content_status]} · Herkunft: ${ORIGIN_LABEL[env.warning.text_origin] || env.warning.text_origin} · Sprache: ${env.warning.language || "unbekannt"}` : "" }),
+        env && env.warning.text_origin === "dls" && env.warning.original_text ? h("p", { class: "muted", text: "Der Text kam in Stücken von höchstens 128 Bytes. Ein Zeilenumbruch steht deshalb auch mitten im Satz; er gehört zur Übertragung, nicht zum Text." }) : null,
+        spans.length ? h("p", { class: "muted", text: "Markiert ist, was in den Kurztext eingegangen ist – im Wortlaut oder als Kurzform. Nicht Markiertes hat der Processor weggelassen. Die Art des Stücks steht beim Überfahren mit der Maus." }) : null),
       h("div", { class: "card" }, h("h2", { text: "Quelle und Zustand" }), kv([
         ["Erste Beobachtung", fmtTime(i.first_seen_at)], ["Zuletzt gesehen", fmtTime(i.last_seen_at)],
         ["Empfangsphase", `${PHASE_LABEL[i.phase]} · ${STATE_LABEL[i.state] || i.state}${i.end_reason ? " (" + i.end_reason + ")" : ""}`],
@@ -1133,11 +1150,11 @@ async function pageAlert(view, alertId) {
     { title: "Dekodiert", render: (x) => h("details", {}, h("summary", { text: "anzeigen" }), jsonBlock(x.decoded)) },
   ], d.raw_frames)));
 
-  add(view, h("div", { class: "card" }, h("h2", { text: "AUX-Kandidaten" }),
-    h("p", { class: "muted", text: "Kandidaten sind Vorschläge. Über eine Verwendung entscheidet ausschließlich die Freigabe-Policy des Hessenbot." }),
+  add(view, h("div", { class: "card" }, h("h2", { text: "Kurztext für den Funk" }),
+    h("p", { class: "muted", text: shortTextExplanation(d.aux) }),
     table([
       { title: "Rev", render: (r) => (d.processor_jobs.find((j) => j.job_id === r.job_id) || {}).revision, num: true },
-      { title: "Status", render: (r) => r.status || "kein Ergebnis" }, { title: "Verbleib", key: "disposition" },
+      { title: "Ergebnis", render: (r) => resultChip(r.status) }, { title: "Verbleib", render: (r) => DISPOSITION_LABEL[r.disposition] || r.disposition || "" },
       { title: "Kurztext", render: (r) => messageParts(r.response && r.response.parts, r.summary) },
       { title: "Nachrichten", render: (r) => partCount(r.response && r.response.parts, r.response && r.response.parts_needed, r.summary) },
       { title: "UTF-8-Bytes", render: (r) => partBytes(r.response && r.response.parts, r.summary_utf8_bytes) },
@@ -1145,7 +1162,8 @@ async function pageAlert(view, alertId) {
       { title: "Prüfung", render: (r) => (r.valid ? "technisch zulässig" : (r.errors || []).join("; ")) },
       { title: "Laufzeit ms", key: "runtime_ms", num: true },
     ], d.processor_results),
-    d.processor_jobs.filter((j) => j.state === "skipped").map((j) => h("p", { class: "note", text: `Revision ${j.revision}: kein Job - ${j.last_error}` }))));
+    resultNotes(lastResult && lastResult.response),
+    d.processor_jobs.filter((j) => j.state === "skipped").map((j) => h("p", { class: "note", text: `Revision ${j.revision}: nicht bearbeitet – ${jobHint(j.last_error)}` }))));
 
   add(view, h("div", { class: "card" }, h("h2", { text: "Übergabe an den Bot" }), table([
     { title: "Rev", key: "revision", num: true }, { title: "Ereignis", key: "event_type" }, { title: "Zustand", render: (o) => outboxState(o.state) },
@@ -1244,6 +1262,40 @@ function partCount(parts, needed, summary) {
   const have = parts && parts.length ? parts.length : summary ? 1 : 0;
   return needed && needed > have ? `${have} von ${needed}` : have ? String(have) : "";
 }
+const resultChip = (status) => (RESULT_LABEL[status] ? h("span", { title: status }, chip(RESULT_LABEL[status][0], RESULT_LABEL[status][1])) : status || "kein Ergebnis");
+// Why a job has no result, in the words of the operator (the gateway stores it tersely).
+function jobHint(text) {
+  if (!text) return "";
+  if (text.startsWith("superseded")) return "von einer neueren Revision überholt";
+  if (text.startsWith("text not proven complete")) return "Text noch nicht vollständig empfangen";
+  if (text.startsWith("signal_only")) return "Signal ohne Text";
+  if (text.startsWith("revision or text not found")) return "Revision oder Text nicht gefunden";
+  if (text.startsWith("timeout")) return "Processor hat nicht rechtzeitig geantwortet";
+  return text;
+}
+// What a short text is and what its limits are just now - said wherever results are shown.
+function shortTextExplanation(limits) {
+  if (!limits) return "";
+  return `Der Processor macht aus dem Originaltext einen Vorschlag für den Funk: eine Nachricht oder mehrere, in Sendereihenfolge. `
+    + `Jede darf ${limits.part_utf8_bytes} Bytes lang sein (${limits.max_utf8_bytes} abzüglich ${limits.reserved_utf8_bytes} Reserve für Kennung und Zähler des Empfängers), `
+    + `höchstens ${limits.max_parts} je Warnung, Ziel ${limits.target_parts}. „Unvollständig“ heißt: Die Warnung bräuchte mehr Nachrichten als erlaubt; `
+    + `übergeben werden dann die ersten, als unvollständig gekennzeichnet. Das Original geht in jedem Fall unverändert an den Empfänger. `
+    + `Ob und wie ein Kurztext gesendet wird, entscheidet allein dessen Freigabe-Policy.`;
+}
+// What the processor says about its own result: what is missing, which rules it used.
+function resultNotes(response) {
+  if (!response) return null;
+  const missing = response.incomplete && response.parts_needed && response.parts
+    ? `Es fehlen ${response.parts_needed - response.parts.length} von ${response.parts_needed} Nachrichten. ` : "";
+  const notes = ((response.diagnostics || {}).notes || []).filter(Boolean);
+  const rules = response.applied_rules || [];
+  if (!missing && !notes.length && !rules.length) return null;
+  return h("div", {},
+    missing ? h("p", { class: "note warn", text: missing + "Dieses Ergebnis darf nicht als vollständig gesendet werden." }) : null,
+    notes.length || rules.length ? h("details", {}, h("summary", { text: "Angaben des Processors zum letzten Ergebnis" }),
+      rules.length ? h("p", { class: "muted", text: `Angewandte Regeln und Tabelleneinträge: ${rules.join(", ")}` }) : null,
+      notes.length ? h("ul", { class: "plain" }, notes.map((note) => h("li", { text: note }))) : null) : null);
+}
 function partBytes(parts, summaryBytes) {
   return parts && parts.length > 1 ? parts.map(utf8Bytes).join(" + ") : (summaryBytes === null || summaryBytes === undefined ? "" : String(summaryBytes));
 }
@@ -1260,10 +1312,13 @@ async function pageAux(view) {
         try {
           const r = await api("/api/ui/processor/test", { method: "POST", body: { text: text.value } });
           setChildren(out, 
-            h("p", { class: r.ok ? "note" : "note bad", text: r.ok ? `Technisch zulässig (Budget ${r.budget_utf8_bytes} Byte, ${r.runtime_ms} ms)` : `Nicht zulässig: ${r.detail || (r.validation_errors || []).join("; ")}` }),
+            h("p", { class: r.ok ? "note" : "note bad", text: r.ok ? `Technisch zulässig (${r.budget_utf8_bytes} Bytes je Nachricht, ${r.runtime_ms} ms)` : `Nicht zulässig: ${r.detail || (r.validation_errors || []).join("; ")}` }),
             r.response ? h("div", {}, h("h3", { text: "Kandidat" }), h("div", { class: "original" }, r.response.summary === null ? "(kein Kurztext)" : messageParts(r.response.parts, r.response.summary)),
-              h("p", { class: "muted", text: `Status ${r.response.status} · ${partCount(r.response.parts, r.response.parts_needed, r.response.summary)} Nachricht(en), erlaubt ${r.max_parts}, Ziel ${r.target_parts} · ${partBytes(r.response.parts, r.response.summary_utf8_bytes)} UTF-8-Bytes · unvollständig: ${r.response.incomplete ? "ja" : "nein"}` }),
-              h("h3", { text: "Belegstellen im Testtext" }), highlightSpans(text.value, r.response.evidence_spans), h("details", {}, h("summary", { text: "Antwort" }), jsonBlock(r.response))) : null);
+              h("p", { class: "row" }, resultChip(r.response.status), h("span", { class: "muted", text: `${partCount(r.response.parts, r.response.parts_needed, r.response.summary) || 0} Nachricht(en) – erlaubt ${r.max_parts}, Ziel ${r.target_parts} · ${partBytes(r.response.parts, r.response.summary_utf8_bytes)} UTF-8-Bytes` })),
+              resultNotes(r.response),
+              h("h3", { text: "Was aus dem Testtext wurde" }), highlightSpans(text.value, r.response.evidence_spans),
+              h("p", { class: "muted", text: "Markiert ist, was in den Kurztext eingegangen ist – im Wortlaut oder als Kurzform. Nicht Markiertes hat der Processor weggelassen." }),
+              h("details", {}, h("summary", { text: "Antwort" }), jsonBlock(r.response))) : null);
         } catch (error) { setChildren(out, errorNote(error)); }
       } })), out));
   }
@@ -1273,14 +1328,16 @@ async function pageAux(view) {
       const w = data.worker;
       setChildren(box, 
         h("div", { class: "grid" }, tile("Modus", AUX_MODE[w.mode] || w.mode, w.url, true),
+          tile("Nachrichten je Warnung", `höchstens ${data.limits.max_parts}, Ziel ${data.limits.target_parts}`, `je ${data.limits.part_utf8_bytes} Bytes`, true),
           tile("Jobs", Object.keys(w.jobs).map((k) => `${JOB_STATE[k] || k}: ${w.jobs[k]}`).join(" · ") || "keine", "", true), tile("Letzter Fehler", w.last_error || "keiner", "", true)),
-        h("p", { class: "note", text: "Der Processor bearbeitet eine Kopie. Die Originalrevision wird unabhängig davon übergeben. Im Schattenbetrieb werden Ergebnisse nur lokal protokolliert." }),
+        h("p", { class: "note", text: shortTextExplanation(data.limits) + (w.mode === "enabled_shadow" ? " Im Schattenbetrieb bleiben die Ergebnisse hier und werden nicht übergeben." : "") }),
         h("div", { class: "card" }, table([
           { title: "Erzeugt", render: (j) => fmtTime(j.created_at) },
           { title: "Warninstanz", render: (j) => h("a", { href: `#/alerts/${j.alert_id}`, text: `${j.alert_id.slice(0, 8)} r${j.revision}` }) },
-          { title: "Job", render: (j) => JOB_STATE[j.state] || j.state }, { title: "Ergebnis", key: "result_status" }, { title: "Verbleib", key: "disposition" },
+          { title: "Job", render: (j) => JOB_STATE[j.state] || j.state }, { title: "Ergebnis", render: (j) => (j.result_status ? resultChip(j.result_status) : "") },
+          { title: "Verbleib", render: (j) => DISPOSITION_LABEL[j.disposition] || j.disposition || "" },
           { title: "Kurztext", render: (j) => messageParts(j.parts, j.summary) }, { title: "Nachrichten", render: (j) => partCount(j.parts, j.parts_needed, j.summary) },
-          { title: "Bytes", render: (j) => partBytes(j.parts, j.summary_utf8_bytes) }, { title: "Versuche", key: "attempts", num: true }, { title: "Hinweis", key: "last_error" },
+          { title: "Bytes", render: (j) => partBytes(j.parts, j.summary_utf8_bytes) }, { title: "Versuche", key: "attempts", num: true }, { title: "Hinweis", render: (j) => jobHint(j.last_error) },
         ], data.jobs)));
     } catch (error) { setChildren(box, errorNote(error)); }
   }
@@ -1422,7 +1479,7 @@ const SETTING_GROUPS = {
   decoder: ["Empfang", "Was der Stick empfängt. Eine Änderung an den mit * markierten Werten startet den Decoder neu; der Empfang setzt dabei einige Sekunden aus."],
   receiver: ["Standort", "Freiwillig. Nur für die Senderanzeige der RF-Analyse."],
   bot: ["Übergabe an den Empfänger", "Wohin die Warnungen gemeldet werden. Der Empfang läuft unabhängig davon weiter."],
-  aux: ["AUX-Processor", "Kurztext-Vorschläge. Ohne ihn fehlt nichts."],
+  aux: ["AUX-Processor", "Kürzt Warntexte auf Funknachrichten – eine oder mehrere je Warnung. Das Original geht immer unverändert an den Empfänger; ohne den Processor fehlt nichts."],
   recording: ["Aufzeichnung", "Was zu einer Alarmmeldung zusätzlich aufgehoben wird."],
   retention: ["Aufbewahrung in Tagen", "Älteres wird einmal täglich gelöscht."],
   ui: ["Anzeige", ""],

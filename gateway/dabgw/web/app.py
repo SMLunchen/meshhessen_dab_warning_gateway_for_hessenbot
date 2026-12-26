@@ -431,7 +431,10 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             " AS failed,"
             " (SELECT COUNT(*) FROM outbox o WHERE o.alert_id = i.alert_id AND o.state = 'set_aside') AS set_aside,"
             " (SELECT j.state FROM processor_jobs j WHERE j.alert_id = i.alert_id ORDER BY j.revision DESC LIMIT 1)"
-            " AS processor_state"
+            " AS processor_state,"
+            # The newest result of the processor for this alert: how many radio messages, complete or not.
+            " (SELECT r.response FROM processor_results r JOIN processor_jobs j ON j.job_id = r.job_id"
+            " WHERE j.alert_id = i.alert_id AND r.valid = 1 ORDER BY r.id DESC LIMIT 1) AS processor_response"
             f" FROM alert_instances i WHERE {' AND '.join(where)} ORDER BY i.first_seen_at DESC LIMIT ? OFFSET ?"
         )
         items = []
@@ -439,6 +442,15 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             item = dict(row)
             runtime_info = store.loads(item.pop("runtime"), {})
             item["flags"] = store.loads(item["flags"], [])
+            answer = store.loads(item.pop("processor_response", None), None)
+            item["processor_result"] = None
+            if isinstance(answer, dict):
+                parts = [p for p in answer.get("parts") or [] if isinstance(p, str)]
+                item["processor_result"] = {
+                    "status": answer.get("status"),
+                    "parts": len(parts) or (1 if answer.get("summary") else 0),
+                    "parts_needed": answer.get("parts_needed") if isinstance(answer.get("parts_needed"), int) else None,
+                }
             item["service_label"] = runtime_info.get("service_label")
             item["ensemble_label"] = runtime_info.get("ensemble_label")
             item["location_codes"] = len(runtime_info.get("codes") or [])
@@ -522,6 +534,7 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
         need(request)
         detail = alert_detail(namespace(ns), alert_id)
         detail["ns"] = ns
+        detail["aux"] = aux_limits()
         detail["reception"] = []
         if ns == "live":
             started = detail["instance"]["trigger_at"] or detail["instance"]["first_seen_at"]
@@ -599,6 +612,18 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             raise HTTPException(409, "Ereignis ist nicht im Zustand dead_letter/conflict")
         return {"ok": True, "changed": changed}
 
+    def aux_limits() -> dict[str, Any]:
+        """What a shortened warning may look like just now - the interface explains results with it."""
+        aux = settings.section("aux")
+        return {
+            "mode": aux["mode"],
+            "part_utf8_bytes": int(aux["max_utf8_bytes"]) - int(aux["reserved_utf8_bytes"]),
+            "max_utf8_bytes": int(aux["max_utf8_bytes"]),
+            "reserved_utf8_bytes": int(aux["reserved_utf8_bytes"]),
+            "max_parts": int(aux["max_parts"]),
+            "target_parts": min(int(aux["max_parts"]), int(aux["target_parts"])),
+        }
+
     @app.get("/api/ui/processor")
     async def processor(request: Request, ns: str = "live", limit: int = 100):
         need(request)
@@ -627,7 +652,7 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
             needed = answer.get("parts_needed") if isinstance(answer, dict) else None
             job["parts_needed"] = needed if isinstance(needed, int) else None
         worker = runtime.aux if ns == "live" else runtime.testbench.aux
-        return {"ns": ns, "jobs": jobs, "worker": worker.status() if worker else runtime.aux.status()}
+        return {"ns": ns, "jobs": jobs, "worker": worker.status() if worker else runtime.aux.status(), "limits": aux_limits()}
 
     @app.post("/api/ui/processor/test")
     async def processor_test(request: Request):
