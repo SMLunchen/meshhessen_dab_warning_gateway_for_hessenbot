@@ -47,7 +47,9 @@ Tests: `tests/unit/test_processor_example.py`, `tests/integration/test_aux.py`.
 ## Eigene Processoren
 
 Jeder Dienst, der `POST /api/v1/process` nach Vertrag beantwortet, kann eingehängt werden
-(`aux.url`): Regeln, Klassifikator, lokales Sprachmodell, Transkription. Vorgaben des
+(`aux.url`): Regeln, Klassifikator, lokales Sprachmodell, Transkription. Ein Ergebnis darf aus
+mehreren Funknachrichten bestehen (`parts`, höchstens `constraints.max_parts`); dieser
+Referenzprocessor liefert immer genau einen Text. Vorgaben des
 Auftrags dafür: aus dem belegten Original extrahieren statt frei formulieren, nichts
 erfinden, bei Platzmangel `over_budget` statt weglassen, Modell-/Regelversion mitliefern,
 generative und transkribierte Ergebnisse zunächst nur im Schattenbetrieb (`aux.mode =

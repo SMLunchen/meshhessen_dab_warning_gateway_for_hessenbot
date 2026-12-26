@@ -86,6 +86,21 @@ def test_examples_of_the_development_order_validate(contracts):
     assert contracts.errors(INGEST_ACK, ack) == []
 
 
+def test_a_processor_result_may_consist_of_several_messages(contracts):
+    # Since 1.1 of the processor interface; optional, so that a result without parts stays valid.
+    result = dict(ORDER_PROCESSOR_EXAMPLE, schema_version="1.1", parts=[ORDER_PROCESSOR_EXAMPLE["summary"], "Zweite Nachricht."], parts_needed=2)
+    assert contracts.errors(PROCESSOR_RESPONSE, result) == []
+    assert contracts.errors(PROCESSOR_RESPONSE, dict(result, parts=[])) == []
+    assert contracts.errors(PROCESSOR_RESPONSE, dict(result, parts=["", "x"])) != []
+    assert contracts.errors(PROCESSOR_RESPONSE, dict(result, parts=["x"] * 11)) != []
+    assert contracts.errors(PROCESSOR_RESPONSE, dict(result, parts_needed=-1)) != []
+    # The result travels inside warning.enriched as it is.
+    envelope = copy.deepcopy(ORDER_EXAMPLE)
+    envelope.update(event_type="warning.enriched", reception=None, processor=dict(result, input_sha256="b" * 64))
+    envelope["evidence"] = {**(envelope.get("evidence") or {}), "original_text_sha256": "b" * 64}
+    assert contracts.errors(ENVELOPE, envelope) == []
+
+
 def change(path: str, value):
     def apply(envelope: dict) -> None:
         target = envelope

@@ -10,6 +10,9 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 SCHEMA_VERSION = "1.0"
+# The processor interface has its own version: 1.1 added results of several radio messages
+# (constraints.max_parts / target_parts, response.parts / parts_needed). The envelope did not change.
+PROCESSOR_SCHEMA_VERSION = "1.1"
 
 ENVELOPE = "urn:meshhessen:dab-warning:v1:warning-envelope"
 RECEIVER_STATUS = "urn:meshhessen:dab-warning:v1:receiver-status"

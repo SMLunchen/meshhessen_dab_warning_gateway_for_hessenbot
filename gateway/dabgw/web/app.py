@@ -612,11 +612,20 @@ def create_app(runtime: Runtime, manage_runtime: bool = True, loop_watchdog: boo
                 " (SELECT r.summary_utf8_bytes FROM processor_results r WHERE r.job_id = j.job_id"
                 " ORDER BY r.id DESC LIMIT 1) AS summary_utf8_bytes,"
                 " (SELECT r.status FROM processor_results r WHERE r.job_id = j.job_id ORDER BY r.id DESC LIMIT 1)"
-                " AS result_status"
+                " AS result_status,"
+                " (SELECT r.response FROM processor_results r WHERE r.job_id = j.job_id ORDER BY r.id DESC LIMIT 1)"
+                " AS response"
                 " FROM processor_jobs j ORDER BY j.created_at DESC LIMIT ?",
                 (max(1, min(limit, 500)),),
             )
         )
+        for job in jobs:
+            # A result may consist of several radio messages; the list shows them all.
+            answer = store.loads(job.pop("response", None), None)
+            parts = answer.get("parts") if isinstance(answer, dict) else None
+            job["parts"] = [p for p in parts if isinstance(p, str)] if isinstance(parts, list) else []
+            needed = answer.get("parts_needed") if isinstance(answer, dict) else None
+            job["parts_needed"] = needed if isinstance(needed, int) else None
         worker = runtime.aux if ns == "live" else runtime.testbench.aux
         return {"ns": ns, "jobs": jobs, "worker": worker.status() if worker else runtime.aux.status()}
 

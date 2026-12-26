@@ -146,6 +146,11 @@ def test_settings_are_validated_persisted_and_audited(app_client, tmp_path):
     )
     assert bad.status_code == 422 and set(bad.json()["errors"]) == {"decoder.channel", "aux.max_utf8_bytes", "bot.url"}
     assert runtime.settings.get("decoder.channel") == "5C"  # nothing applied when anything is invalid
+    # How many radio messages a shortened warning may have, and how many it should have.
+    aim = client.put("/api/ui/settings", json={"values": {"aux.max_parts": 2, "aux.target_parts": 3}}, headers=CSRF)
+    assert aim.status_code == 422 and set(aim.json()["errors"]) == {"aux.target_parts"}
+    assert client.put("/api/ui/settings", json={"values": {"aux.max_parts": 11}}, headers=CSRF).status_code == 422
+    assert runtime.settings.get("aux.max_parts") == 4 and runtime.settings.get("aux.target_parts") == 2
     assert client.put("/api/ui/settings", json={"values": {"gateway.data_dir": "/"}}, headers=CSRF).status_code == 400
     assert client.put("/api/ui/settings", json={"values": {"bot.allow_insecure_http": True}}, headers=CSRF).status_code == 400
 

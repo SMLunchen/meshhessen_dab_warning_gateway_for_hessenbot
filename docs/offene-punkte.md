@@ -177,6 +177,19 @@ Offen aus diesem Lauf:
     Die Zuordnung steht und fällt mit dem eingetragenen Standort der Antenne: Ein Kilometer
     daneben verschiebt die Wege um bis zu einem Kilometer, und aus „zugeordnet“ wird
     „möglich“. Den Standort aus den Laufzeiten selbst zu schätzen, ist nicht gebaut.
+23. **Kurztexte: Zwei Funknachrichten sind das Ziel, erreicht werden sie selten.** Das
+    Gateway reicht jetzt Ergebnisse aus mehreren Nachrichten durch (höchstens
+    `aux.max_parts` = 4, Ziel `aux.target_parts` = 2) und prüft jede einzelne. Der getrennte
+    Dienst `mh-warning-shortener` kürzt mit einer Tabelle der amtlichen Standardsätze, ohne
+    Sprachmodell; den frei formulierten Teil einer Warnung nimmt er im Wortlaut mit. An
+    2 062 amtlichen Warntexten von 2021 bis 2026 gemessen (Archiv von warnung.bund.de),
+    reichen damit zwei Nachrichten bei 20 % der Warnungen, vier bei 56 %; im Mittel sind es
+    vier. Der Rest kommt als unvollständig gekennzeichnet an. Auf zwei Nachrichten für die
+    meisten Warnungen führt nur eine inhaltliche Verdichtung des freien Teils – ein lokales
+    Sprachmodell mit festem Prüfer dahinter; das ist nicht gebaut und nicht erprobt. Offen
+    ist außerdem, in welcher Form ein Warntext über DAB überhaupt ankommt (bisher nur der
+    Funktionstest ohne Text) und ob der Empfänger mehrteilige Meldungen sendet: Das
+    entscheidet dessen Freigabe-Policy, nicht das Gateway.
 
 ## Empfohlene Reihenfolge
 

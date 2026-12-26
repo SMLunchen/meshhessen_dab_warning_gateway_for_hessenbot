@@ -25,6 +25,8 @@ EDITABLE_HELP: dict[str, str] = {
     "aux.url": "Vollständige Adresse mit Pfad. Im mitgelieferten Aufbau ist das der Container „processor“.",
     "aux.timeout_s": "So lange wartet das Gateway auf eine Antwort, 1 bis 120. Danach gilt der Versuch als gescheitert; es gibt bis zu drei.",
     "aux.max_utf8_bytes": "So lang darf eine Funknachricht insgesamt sein, 160 bis 200. Gezählt wird in Bytes: Umlaute und ß brauchen zwei.",
+    "aux.max_parts": "Aus so vielen Funknachrichten darf ein Ergebnis höchstens bestehen, 1 bis 10. Jede einzelne hält die Länge oben ein. Braucht eine Warnung mehr, meldet der Processor sie als unvollständig und sagt, was fehlt – gekürzt wird nicht stillschweigend. Ein Processor, der nur einen Text liefert, ist davon nicht betroffen.",
+    "aux.target_parts": "So viele Nachrichten soll ein Ergebnis nach Möglichkeit haben. Ein Processor, der verdichten kann, richtet sich danach; mehr als die Höchstzahl werden es nie.",
     "aux.reserved_utf8_bytes": "So viel davon bleibt frei für das, was der Empfänger selbst davorsetzt, etwa eine Kennung, 0 bis 100. Der Kurztext darf Länge minus Reserve lang sein.",
     "recording.audio_enabled": "Zu jeder Alarmmeldung wird die Ansage des Warndienstes aufgenommen (MP3, von etwa 10 Sekunden vor dem Alarm bis 5 Sekunden nach seinem Ende, höchstens 15 Minuten). Abspielbar auf der Seite der Warnung.",
     "recording.fic_enabled": "Zu jeder Alarmmeldung werden die rohen Steuerdaten aufgehoben, 20 Sekunden davor bis 10 Sekunden danach. Wenige hundert Kilobyte – und das, womit sich eine Meldung später nachvollziehen oder als Testfall wieder abspielen lässt.",

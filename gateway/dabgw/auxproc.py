@@ -28,7 +28,7 @@ import httpx
 
 from . import store
 from .config import Settings
-from .contracts import ENVELOPE, PROCESSOR_REQUEST, PROCESSOR_RESPONSE, SCHEMA_VERSION, Contracts
+from .contracts import ENVELOPE, PROCESSOR_REQUEST, PROCESSOR_RESPONSE, PROCESSOR_SCHEMA_VERSION, Contracts
 from .db import Database
 from .envelope import build_enriched, serialise
 from .lifecycle import AlertState
@@ -44,9 +44,13 @@ MAX_RESPONSE_BYTES = 256 * 1024
 
 
 def build_constraints(aux: dict[str, Any]) -> dict[str, Any]:
+    max_parts = max(1, int(aux.get("max_parts", 1)))
     return {
         "max_utf8_bytes": int(aux["max_utf8_bytes"]),
         "reserved_utf8_bytes": int(aux["reserved_utf8_bytes"]),
+        # Every radio message has that budget; a result may consist of several of them.
+        "max_parts": max_parts,
+        "target_parts": min(max_parts, max(1, int(aux.get("target_parts", 1)))),
         "language": aux["language"],
         "preserve_negations": True,
         "preserve_conditions": True,
@@ -59,7 +63,7 @@ def build_constraints(aux: dict[str, Any]) -> dict[str, Any]:
 def build_request(job_id: str, envelope: dict[str, Any], constraints: dict[str, Any]) -> dict[str, Any]:
     alert = {k: v for k, v in envelope.items() if k != "processor"}
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": PROCESSOR_SCHEMA_VERSION,
         "job_id": job_id,
         "alert": alert,
         "input_sha256": sha256_hex(envelope["warning"]["original_text"]),
@@ -91,8 +95,28 @@ def validate_response(
         if not (0 <= span["start"] < span["end"] <= length):
             errors.append(f"evidence span [{span['start']},{span['end']}) outside the original text")
             break
+    budget = int(constraints["max_utf8_bytes"]) - int(constraints["reserved_utf8_bytes"])
+    # A result of several radio messages: every one of them is checked, because every one of
+    # them may go on air. The first is the summary, so that a receiver that only knows the
+    # summary sees the beginning and the flags, never something else.
+    parts = response.get("parts") or []
+    if parts:
+        allowed = max(1, int(constraints.get("max_parts", 1)))
+        if parts[0] != summary:
+            errors.append("parts[0] is not the summary")
+        if len(parts) > allowed:
+            errors.append(f"{len(parts)} parts, {allowed} allowed")
+        for number, part in enumerate(parts, 1):
+            if utf8_len(part) > budget:
+                errors.append(f"part {number} uses {utf8_len(part)} bytes, budget is {budget} (maximum minus reserve)")
+                break
+            if part != part.strip():
+                errors.append(f"part {number} has leading or trailing whitespace")
+                break
+        needed = response.get("parts_needed")
+        if response["status"] == "candidate" and isinstance(needed, int) and needed > len(parts):
+            errors.append(f"candidate needs {needed} parts and delivers {len(parts)}")
     if response["status"] == "candidate":
-        budget = int(constraints["max_utf8_bytes"]) - int(constraints["reserved_utf8_bytes"])
         if measured > budget:
             errors.append(f"candidate uses {measured} bytes, budget is {budget} (maximum minus reserve)")
         if response["incomplete"] or response["critical_omissions"]:

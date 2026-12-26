@@ -1138,7 +1138,9 @@ async function pageAlert(view, alertId) {
     table([
       { title: "Rev", render: (r) => (d.processor_jobs.find((j) => j.job_id === r.job_id) || {}).revision, num: true },
       { title: "Status", render: (r) => r.status || "kein Ergebnis" }, { title: "Verbleib", key: "disposition" },
-      { title: "Kurztext", key: "summary" }, { title: "UTF-8-Bytes", key: "summary_utf8_bytes", num: true },
+      { title: "Kurztext", render: (r) => messageParts(r.response && r.response.parts, r.summary) },
+      { title: "Nachrichten", render: (r) => partCount(r.response && r.response.parts, r.response && r.response.parts_needed, r.summary) },
+      { title: "UTF-8-Bytes", render: (r) => partBytes(r.response && r.response.parts, r.summary_utf8_bytes) },
       { title: "Methode", render: (r) => (r.response ? `${r.response.method} ${r.response.processor_version}` : "") },
       { title: "Prüfung", render: (r) => (r.valid ? "technisch zulässig" : (r.errors || []).join("; ")) },
       { title: "Laufzeit ms", key: "runtime_ms", num: true },
@@ -1232,6 +1234,20 @@ async function pageDelivery(view) {
 
 // ---------------------------------------------------------------- AUX
 
+// A result of the processor is one radio message or several, in the order they are sent.
+const utf8Bytes = (text) => new TextEncoder().encode(text).length;
+function messageParts(parts, summary) {
+  if (!parts || parts.length < 2) return summary === null || summary === undefined ? "" : summary;
+  return h("ol", { class: "parts" }, parts.map((part) => h("li", { text: part })));
+}
+function partCount(parts, needed, summary) {
+  const have = parts && parts.length ? parts.length : summary ? 1 : 0;
+  return needed && needed > have ? `${have} von ${needed}` : have ? String(have) : "";
+}
+function partBytes(parts, summaryBytes) {
+  return parts && parts.length > 1 ? parts.map(utf8Bytes).join(" + ") : (summaryBytes === null || summaryBytes === undefined ? "" : String(summaryBytes));
+}
+
 async function pageAux(view) {
   const box = h("div");
   const text = h("textarea", { placeholder: "Synthetischer Testtext. Wird nur an den Processor geschickt, nicht gespeichert und nicht weitergegeben." });
@@ -1245,8 +1261,8 @@ async function pageAux(view) {
           const r = await api("/api/ui/processor/test", { method: "POST", body: { text: text.value } });
           setChildren(out, 
             h("p", { class: r.ok ? "note" : "note bad", text: r.ok ? `Technisch zulässig (Budget ${r.budget_utf8_bytes} Byte, ${r.runtime_ms} ms)` : `Nicht zulässig: ${r.detail || (r.validation_errors || []).join("; ")}` }),
-            r.response ? h("div", {}, h("h3", { text: "Kandidat" }), h("div", { class: "original", text: r.response.summary === null ? "(kein Kurztext)" : r.response.summary }),
-              h("p", { class: "muted", text: `Status ${r.response.status} · ${r.response.summary_utf8_bytes} UTF-8-Bytes · unvollständig: ${r.response.incomplete ? "ja" : "nein"}` }),
+            r.response ? h("div", {}, h("h3", { text: "Kandidat" }), h("div", { class: "original" }, r.response.summary === null ? "(kein Kurztext)" : messageParts(r.response.parts, r.response.summary)),
+              h("p", { class: "muted", text: `Status ${r.response.status} · ${partCount(r.response.parts, r.response.parts_needed, r.response.summary)} Nachricht(en), erlaubt ${r.max_parts}, Ziel ${r.target_parts} · ${partBytes(r.response.parts, r.response.summary_utf8_bytes)} UTF-8-Bytes · unvollständig: ${r.response.incomplete ? "ja" : "nein"}` }),
               h("h3", { text: "Belegstellen im Testtext" }), highlightSpans(text.value, r.response.evidence_spans), h("details", {}, h("summary", { text: "Antwort" }), jsonBlock(r.response))) : null);
         } catch (error) { setChildren(out, errorNote(error)); }
       } })), out));
@@ -1263,7 +1279,8 @@ async function pageAux(view) {
           { title: "Erzeugt", render: (j) => fmtTime(j.created_at) },
           { title: "Warninstanz", render: (j) => h("a", { href: `#/alerts/${j.alert_id}`, text: `${j.alert_id.slice(0, 8)} r${j.revision}` }) },
           { title: "Job", render: (j) => JOB_STATE[j.state] || j.state }, { title: "Ergebnis", key: "result_status" }, { title: "Verbleib", key: "disposition" },
-          { title: "Kurztext", key: "summary" }, { title: "Bytes", key: "summary_utf8_bytes", num: true }, { title: "Versuche", key: "attempts", num: true }, { title: "Hinweis", key: "last_error" },
+          { title: "Kurztext", render: (j) => messageParts(j.parts, j.summary) }, { title: "Nachrichten", render: (j) => partCount(j.parts, j.parts_needed, j.summary) },
+          { title: "Bytes", render: (j) => partBytes(j.parts, j.summary_utf8_bytes) }, { title: "Versuche", key: "attempts", num: true }, { title: "Hinweis", key: "last_error" },
         ], data.jobs)));
     } catch (error) { setChildren(box, errorNote(error)); }
   }
@@ -1390,6 +1407,7 @@ const SETTING_LABELS = {
   "bot.ca_file": "Eigene Zertifizierungsstelle (CA-Datei)", "bot.status_interval_s": "Zustandsmeldung alle … Sekunden",
   "aux.mode": "Betriebsart", "aux.url": "Adresse des Processors", "aux.timeout_s": "Wartezeit in Sekunden",
   "aux.max_utf8_bytes": "Länge einer Funknachricht in Bytes", "aux.reserved_utf8_bytes": "davon Reserve für den Empfänger",
+  "aux.max_parts": "höchstens so viele Funknachrichten je Warnung", "aux.target_parts": "Ziel: so viele Funknachrichten",
   "recording.audio_enabled": "Ansage mitschneiden", "recording.fic_enabled": "Steuerdaten (FIC) mitschneiden",
   "recording.artifact_quota_mb": "Platz für Mitschnitte in MB",
   "retention.alerts_days": "Warnungen", "retention.function_test_days": "ASA-Funktionstest",

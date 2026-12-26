@@ -289,6 +289,8 @@ class Runtime:
                 errors[key] = str(exc)
         if not errors and probe.get("aux.reserved_utf8_bytes") >= probe.get("aux.max_utf8_bytes"):
             errors["aux.reserved_utf8_bytes"] = "Reserve muss kleiner als das Bytebudget sein"
+        if not errors and probe.get("aux.target_parts") > probe.get("aux.max_parts"):
+            errors["aux.target_parts"] = "Das Ziel darf nicht über der Höchstzahl der Nachrichten liegen"
         if errors:
             return {"ok": False, "errors": errors}
         changed = {k: v for k, v in validated.items() if before.get(k) != v}
@@ -363,6 +365,7 @@ class Runtime:
             "ok": response.status_code == 200 and not errors, "http_status": response.status_code,
             "runtime_ms": runtime_ms, "validation_errors": errors, "request": request, "response": body,
             "budget_utf8_bytes": constraints["max_utf8_bytes"] - constraints["reserved_utf8_bytes"],
+            "max_parts": constraints["max_parts"], "target_parts": constraints["target_parts"],
         }  # fmt: skip
 
     # ================================================================== status

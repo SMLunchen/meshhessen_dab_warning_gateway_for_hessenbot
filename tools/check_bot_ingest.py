@@ -39,11 +39,14 @@ HEALTH = "/api/v1/warnings/health"
 ACK_TARGET_S = 2.0  # target of the Hessenbot order
 GATEWAY_TIMEOUT_S = 10.0  # after this the gateway gives up on the request and retries
 
+# A result of two radio messages (processor interface 1.1): a receiver that does not know
+# "parts" has to accept the event all the same - unknown fields are ignored.
 PROCESSOR = {
-    "schema_version": "1.0", "job_id": "", "input_revision": 1, "input_sha256": "", "status": "candidate",
+    "schema_version": "1.1", "job_id": "", "input_revision": 1, "input_sha256": "", "status": "candidate",
     "method": "extractive_rules", "processor_id": "conformance-check", "processor_version": "1",
     "model_id": None, "model_version": None, "ruleset_version": "1", "summary": "Testkandidat.",
-    "summary_utf8_bytes": 14, "language": "de-DE", "incomplete": False, "critical_omissions": [],
+    "summary_utf8_bytes": 14, "parts": ["Testkandidat.", "Zweite Nachricht."], "parts_needed": 2,
+    "language": "de-DE", "incomplete": False, "critical_omissions": [],
     "evidence_spans": [], "diagnostics": {"runtime_ms": 1, "confidence": None, "notes": []},
 }  # fmt: skip
 

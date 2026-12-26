@@ -187,6 +187,23 @@ gekürzter Text als Vorschlag). Das Original ist immer zuerst da und hängt nie 
 damit nichts anfangen will, speichert das Ereignis und ignoriert es – annehmen muss man es
 trotzdem, sonst bleibt es in der Warteschlange des Gateways.
 
+Wer den Vorschlag nutzt, liest in `processor`:
+
+| Feld | Bedeutung |
+|---|---|
+| `status` | `candidate`: vollständiger Vorschlag. `over_budget`: Es passt nicht alles in die erlaubten Nachrichten. `no_summary`: kein Vorschlag |
+| `summary` | der Kurztext – bei einem mehrteiligen Ergebnis die erste Nachricht |
+| `parts` | die Funknachrichten in Sendereihenfolge, jede für sich im Bytebudget; `parts[0]` ist `summary`. Fehlt das Feld oder ist es leer, besteht das Ergebnis aus `summary` allein |
+| `parts_needed` | so viele Nachrichten bräuchte das vollständige Ergebnis; größer als die Zahl der `parts`, wenn mehr nötig wären als erlaubt |
+| `incomplete`, `critical_omissions` | `true` und eine Liste dessen, was fehlt, wenn nicht alles hineinpasst. Ein solches Ergebnis ist nie als vollständig auszugeben |
+| `applied_rules`, `evidence_spans` | womit gekürzt wurde und von welcher Stelle des Originals jedes Stück stammt |
+
+Das Gateway hat an jedem Ergebnis geprüft: Es gehört zu genau dieser Revision und diesem
+Text, und **jede** Nachricht hält das Bytebudget ein (`aux.max_utf8_bytes` minus Reserve,
+gezählt in UTF-8-Bytes); mehr als `aux.max_parts` Nachrichten kommen nie an. Ob und wie
+gesendet wird – alle Teile, nur der erste, mit welcher Nummerierung –, entscheidet der
+Empfänger. Die Reserve ist für das gedacht, was er selbst davorsetzt („1/2", eine Kennung).
+
 ## Zustand des Empfangs (optional)
 
 Etwa einmal je Minute (`bot.status_interval_s`) schickt das Gateway seinen Zustand an
@@ -231,3 +248,7 @@ Der Beispiel-Empfänger besteht alle 72 Punkte.
 Innerhalb von v1 wird nur ergänzt: neue optionale Felder, `schema_version` steigt auf `1.1`,
 `1.2` … Die Werte der Aufzählungen (`event_type`, `mode`, `phase` …) bleiben, wie sie sind.
 Eine unverträgliche Änderung bekäme einen neuen Pfad (`/api/v2/…`).
+
+Das Ergebnis des Hilfsprozesses in `processor` trägt seine eigene `schema_version`, die der
+Processor-Schnittstelle. Dort ist `1.1` der Stand mit mehrteiligen Ergebnissen (`parts`,
+`parts_needed`). Der Umschlag selbst ist dabei unverändert geblieben und trägt weiter `1.0`.

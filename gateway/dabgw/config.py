@@ -105,6 +105,8 @@ DEFAULTS: dict[str, Any] = {
         "max_attempts": 3,
         "max_utf8_bytes": 200,
         "reserved_utf8_bytes": 20,
+        "max_parts": 4,  # radio messages a result may consist of
+        "target_parts": 2,  # what a processor aims at if it can
         "language": "de-DE",
         "require_complete_text": True,
         "forward_statuses": ["candidate", "no_summary", "over_budget"],
@@ -291,6 +293,8 @@ EDITABLE: dict[str, Callable[[Any], Any]] = {
     "aux.timeout_s": _number(1, 120),
     "aux.max_utf8_bytes": _number(160, 200, integer=True),
     "aux.reserved_utf8_bytes": _number(0, 100, integer=True),
+    "aux.max_parts": _number(1, 10, integer=True),
+    "aux.target_parts": _number(1, 10, integer=True),
     "recording.audio_enabled": _boolean,
     "recording.fic_enabled": _boolean,
     "recording.artifact_quota_mb": _number(16, 100_000, integer=True),

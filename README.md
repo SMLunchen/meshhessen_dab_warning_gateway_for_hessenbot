@@ -82,7 +82,9 @@ docker compose up -d --build
 - **Übergabe:** At-least-once mit stabiler `event_id`, Reihenfolge je Warninstanz, Backoff,
   geprüftes ACK; ohne Bot wird gepuffert.
 - **AUX:** optionaler, austauschbarer Kurztext-Processor; die Originalzustellung hängt nie
-  von ihm ab. Schattenbetrieb möglich.
+  von ihm ab. Schattenbetrieb möglich. Ein Ergebnis darf aus mehreren Funknachrichten
+  bestehen (höchstens vier, Ziel zwei – einstellbar); das Gateway prüft jede einzelne auf
+  das Bytebudget.
 - **Weboberfläche:** Übersicht, RF-Analyse, Warnungsmonitor mit Rohdaten, Übergabe, AUX,
   Test & Replay, Karte & Standort, Einstellungen mit Audit. Der Zustand des Empfängers steht
   als ein Satz oben in der Übersicht und auf jeder Seite in der Kopfzeile. Warngebiete stehen

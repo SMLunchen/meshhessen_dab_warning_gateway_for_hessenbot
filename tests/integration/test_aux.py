@@ -211,6 +211,84 @@ async def test_invalid_results_are_rejected_and_never_forwarded(tmp_path, contra
     bench.close()
 
 
+FIRST = "Rauchentwicklung in Musterstadt: Fenster/Türen zu"
+SECOND = "Die Feuerwehr ist im Einsatz. Der Rauch zieht nach Norden."
+
+
+def in_parts(parts, status="candidate", **more):
+    """A processor that answers with several radio messages."""
+
+    def change(body: dict) -> None:
+        body.update(status=status, summary=parts[0], summary_utf8_bytes=len(parts[0].encode("utf-8")), parts=list(parts),
+                    parts_needed=len(parts), evidence_spans=[], incomplete=False, critical_omissions=[])  # fmt: skip
+        body.update(more)
+
+    return tampered(change)
+
+
+async def test_a_result_of_several_messages_reaches_the_receiver_whole(tmp_path, contracts):
+    asked: list[dict] = []
+    answer = in_parts([FIRST, SECOND])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content))
+        return answer(request)
+
+    bench, worker = make(tmp_path, contracts, handler)
+    run_alert(bench)
+    await drain(worker)
+    # The processor is told how many messages it may use and how many it should aim at.
+    assert asked and asked[-1]["constraints"]["max_parts"] == 4 and asked[-1]["constraints"]["target_parts"] == 2
+    last = enriched(bench)[-1]
+    assert contracts.errors(ENVELOPE, last) == []
+    assert last["schema_version"] == "1.0"  # nothing changed for a receiver that does not look at the parts
+    assert last["processor"]["parts"] == [FIRST, SECOND] and last["processor"]["summary"] == FIRST
+    assert last["processor"]["parts_needed"] == 2 and last["processor"]["status"] == "candidate"
+    bench.close()
+
+
+async def test_more_messages_than_allowed_are_passed_on_as_incomplete_never_as_complete(tmp_path, contracts):
+    answer = in_parts([FIRST, SECOND], status="over_budget", parts_needed=6, incomplete=True, critical_omissions=["FREE@[10,20)"])
+    bench, worker = make(tmp_path, contracts, answer)
+    run_alert(bench)
+    await drain(worker)
+    processor = enriched(bench)[-1]["processor"]
+    assert processor["status"] == "over_budget" and processor["incomplete"] and processor["parts_needed"] == 6
+    assert processor["parts"] == [FIRST, SECOND]
+    bench.close()
+
+
+@pytest.mark.parametrize(
+    "parts,more,expected",
+    [
+        ([FIRST, "x" * 181], {}, "part 2 uses 181 bytes"),
+        ([FIRST, "ä" * 91], {}, "part 2 uses 182 bytes"),  # counted in bytes, not characters
+        ([FIRST, SECOND], {"summary": SECOND, "summary_utf8_bytes": len(SECOND.encode("utf-8"))}, "parts[0] is not the summary"),
+        ([FIRST, "a", "b", "c", "d"], {}, "5 parts, 4 allowed"),
+        ([FIRST, SECOND], {"parts_needed": 3}, "candidate needs 3 parts and delivers 2"),
+        ([FIRST, SECOND + " "], {}, "part 2 has leading or trailing whitespace"),
+        ([FIRST, ""], {}, "schema"),
+    ],
+)
+async def test_every_message_of_a_result_is_checked(tmp_path, contracts, parts, more, expected):
+    bench, worker = make(tmp_path, contracts, in_parts(parts, **more))
+    run_alert(bench)
+    await drain(worker)
+    assert enriched(bench) == []
+    stored = results(bench)
+    assert stored and all(r["disposition"] == "rejected" for r in stored)
+    assert any(expected in r["errors"] for r in stored), [r["errors"] for r in stored]
+    bench.close()
+
+
+async def test_one_message_is_the_limit_when_the_operator_says_so(tmp_path, contracts):
+    bench, worker = make(tmp_path, contracts, in_parts([FIRST, SECOND]), aux__max_parts=1, aux__target_parts=1)
+    run_alert(bench)
+    await drain(worker)
+    assert enriched(bench) == [] and any("2 parts, 1 allowed" in r["errors"] for r in results(bench))
+    bench.close()
+
+
 async def test_result_for_an_outdated_revision_is_only_archived(tmp_path, contracts):
     """D10: a late result must not be delivered as the current short text."""
     bench, worker = make(tmp_path, contracts, reference)
@@ -254,9 +332,13 @@ def test_request_matches_the_contract(tmp_path, contracts):
     assert "processor" not in request["alert"]
     assert request["input_sha256"] == sha256_hex(TEXT)
     assert constraints == {
-        "max_utf8_bytes": 200, "reserved_utf8_bytes": 20, "language": "de-DE", "preserve_negations": True,
-        "preserve_conditions": True, "preserve_exceptions": True, "preserve_scope": True, "allow_new_facts": False,
+        "max_utf8_bytes": 200, "reserved_utf8_bytes": 20, "max_parts": 4, "target_parts": 2, "language": "de-DE",
+        "preserve_negations": True, "preserve_conditions": True, "preserve_exceptions": True, "preserve_scope": True,
+        "allow_new_facts": False,
     }  # fmt: skip
+    assert request["schema_version"] == "1.1"  # the processor interface; the envelope inside stays as it is
+    # A target above the maximum is not passed on as such.
+    assert build_constraints({**bench.settings.section("aux"), "max_parts": 1, "target_parts": 2})["target_parts"] == 1
     response = reference_processor.process(request)
     assert validate_response(contracts, response, request["job_id"], envelope["revision"], TEXT, constraints) == []
     bench.close()

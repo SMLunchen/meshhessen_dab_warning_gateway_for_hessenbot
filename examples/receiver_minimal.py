@@ -87,6 +87,12 @@ def describe(envelope: dict) -> str:
     area = warning["area"]
     where = "gesamtes Sendegebiet" if area["scope"] == "ensemble" else f"{len(area['location_codes'])} Standortcodes"
     text = (warning["original_text"] or "kein Text").replace("\n", " ")[:80]
+    if envelope["event_type"] == "warning.enriched":
+        # A suggestion for the radio: one message (summary) or several (parts, in sending order).
+        result = envelope["processor"]
+        messages = result.get("parts") or ([result["summary"]] if result.get("summary") else [])
+        state = "unvollständig" if result.get("incomplete") else "vollständig"
+        text = f"Kurztext, {len(messages)} Nachricht(en), {state}: " + " || ".join(messages)[:160]
     return (f"{envelope['observed_at']} [{envelope['mode']}] {envelope['event_type']} rev {envelope['revision']}"
             f" | {stage}, {warning['test_status']} | {where} | {text}")  # fmt: skip
 
